@@ -2,11 +2,13 @@ package com.solvrikhq.store
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -27,7 +29,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(0xFF050811.toInt())
+            setBackgroundColor(Color.parseColor("#050811"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -35,29 +37,34 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(0xFF050811.toInt())
+            setBackgroundColor(Color.parseColor("#050811"))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
 
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.allowFileAccess = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        settings.userAgentString = settings.userAgentString.replace("; wv", "")
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = userAgentString.replace("; wv", "")
+        }
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
                 val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase() ?: ""
                 val host = uri.host?.lowercase() ?: ""
+                val scheme = uri.scheme?.lowercase() ?: ""
 
-                if (host.contains("solvrikhq.github.io") || host.contains("github.io")) {
+                if (host == "solvrikhq.github.io" || host.endsWith(".solvrikhq.github.io")) {
                     return false
                 }
 
@@ -68,7 +75,21 @@ class MainActivity : AppCompatActivity() {
                     startActivity(intent)
                     true
                 } catch (e: Exception) {
-                    if (scheme == "http" || scheme == "https") false else true
+                    scheme != "http" && scheme != "https"
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val currentUrl = request.url.toString()
+                    if (currentUrl.contains("solvrikhq.github.io")) {
+                        view?.postDelayed({ view.loadUrl(storeUrl) }, 1200)
+                    }
                 }
             }
         }
@@ -83,10 +104,11 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.filePathCallback = filePathCallback
 
                 return try {
-                    val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }
+                    val intent = fileChooserParams?.createIntent()
+                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
                     startActivityForResult(intent, fileChooserRequestCode)
                     true
                 } catch (e: Exception) {
