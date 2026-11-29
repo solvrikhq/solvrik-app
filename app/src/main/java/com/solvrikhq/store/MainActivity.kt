@@ -1,72 +1,53 @@
 package com.solvrikhq.store
 
-import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
-import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
 import java.util.concurrent.Executors
-import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var contentContainer: LinearLayout
-    private lateinit var dlTabBtn: Button
-    private lateinit var toolsTabBtn: Button
-    private lateinit var notesTabBtn: Button
-    private lateinit var profileTabBtn: Button
+    private lateinit var storeTabBtn: Button
+    private lateinit var launchTabBtn: Button
+    private lateinit var menuTabBtn: Button
+    private lateinit var announceBanner: TextView
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var ytDlReady = false
-    private var isDownloading = false
+    private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
+    private val currentStoreVersionCode = 3
 
-    // Notes JSON URL (Aage isko apne PythonAnywhere /api/notes URL se bhi badal sakte hain)
-    private val notesConfigUrl = "https://solvrikhq.github.io/config.json"
+    private var storeData: JSONObject? = null
+    private var isDownloading = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Initialize Seal-style Native yt-dlp + FFmpeg Engine in background
-        executor.execute {
-            try {
-                YoutubeDL.getInstance().init(applicationContext)
-                FFmpeg.getInstance().init(applicationContext)
-                ytDlReady = true
-            } catch (_: Exception) {
-                ytDlReady = false
-            }
-        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -77,7 +58,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top Native Header
+        // Top Header
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -111,14 +92,35 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "v2.0 Native • Seal Engine + Offline Tools"
+            text = "Official App Hub • v3.0"
             setTextColor(Color.parseColor("#34D399"))
-            textSize = 11f
+            textSize = 11.5f
         })
+
+        val refreshBtn = Button(this).apply {
+            text = "↻"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            background = cardDrawable("#121C33", "#334155")
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            setOnClickListener { fetchStoreData() }
+        }
 
         topBar.addView(logoBadge)
         topBar.addView(titleCol)
+        topBar.addView(refreshBtn)
         root.addView(topBar)
+
+        // Announcement Banner
+        announceBanner = TextView(this).apply {
+            setBackgroundColor(Color.parseColor("#102347"))
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            visibility = View.GONE
+        }
+        root.addView(announceBanner)
 
         // Scrollable Body
         val scroll = ScrollView(this).apply {
@@ -135,315 +137,436 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(contentContainer)
         root.addView(scroll)
 
-        // Bottom 4-Tab Native Bar
+        // Bottom 3-Tab Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#090F1C"))
-            setPadding(dp(6), dp(8), dp(6), dp(10))
+            setPadding(dp(8), dp(8), dp(8), dp(10))
         }
-        dlTabBtn = makeBottomTab("📥 Media") { showDownloaderTab() }
-        toolsTabBtn = makeBottomTab("🧰 Tools") { showToolsTab() }
-        notesTabBtn = makeBottomTab("📚 Notes") { showNotesTab() }
-        profileTabBtn = makeBottomTab("👤 Menu") { showProfileTab() }
+        storeTabBtn = makeBottomTab("🏪 Store") { showStoreTab() }
+        launchTabBtn = makeBottomTab("⚡ Bots & Web") { showLaunchersTab() }
+        menuTabBtn = makeBottomTab("👤 Menu") { showMenuTab() }
 
-        bottomBar.addView(dlTabBtn)
-        bottomBar.addView(toolsTabBtn)
-        bottomBar.addView(notesTabBtn)
-        bottomBar.addView(profileTabBtn)
+        bottomBar.addView(storeTabBtn)
+        bottomBar.addView(launchTabBtn)
+        bottomBar.addView(menuTabBtn)
         root.addView(bottomBar)
 
         setContentView(root)
-        showDownloaderTab()
+        fetchStoreData()
     }
 
-    // ==================== TAB 1: SEAL-STYLE NATIVE DOWNLOADER ====================
-    private fun showDownloaderTab() {
-        highlightTab(dlTabBtn)
+    private fun fetchStoreData() {
+        highlightTab(storeTabBtn)
         contentContainer.removeAllViews()
-
-        contentContainer.addView(sectionHeading("DIRECT MEDIA DOWNLOADER (SEAL ENGINE)"))
-
-        val dlCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable("#121C33", "#2563EB")
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
-
-        dlCard.addView(TextView(this).apply {
-            text = "YouTube, Shorts, Reels & Video Downloader"
-            setTextColor(Color.WHITE)
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        dlCard.addView(TextView(this).apply {
-            text = "Aapke phone ke apne internet se direct Downloads/Solvrik folder mein save hoga — zero server block."
+        contentContainer.addView(TextView(this).apply {
+            text = "Loading Solvrik Store catalog..."
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 12f
-            setPadding(0, dp(4), 0, dp(12))
+            textSize = 13f
+            setPadding(dp(4), dp(16), 0, dp(16))
         })
 
-        val urlInput = EditText(this).apply {
-            hint = "Paste YouTube / Shorts / Reels link here..."
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.WHITE)
-            textSize = 13.5f
-            background = cardDrawable("#090F1C", "#334155")
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        }
-        dlCard.addView(urlInput)
+        executor.execute {
+            try {
+                val conn = URL("$storeJsonUrl?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val text = conn.inputStream.bufferedReader().readText()
+                val json = JSONObject(text)
+                storeData = json
 
-        val pasteBtn = Button(this).apply {
-            text = "📋 Paste From Clipboard"
-            setTextColor(Color.parseColor("#93C5FD"))
-            textSize = 12f
+                mainHandler.post {
+                    val ann = json.optString("announcement", "")
+                    if (ann.isNotBlank()) {
+                        announceBanner.text = ann
+                        announceBanner.visibility = View.VISIBLE
+                    }
+                    if (json.optBoolean("maintenance", false)) {
+                        showMaintenanceScreen(
+                            json.optString("maintenanceTitle", "Solvrik Store Upgrading"),
+                            json.optString("maintenanceMsg", "Kuch minutes mein wapas check karein.")
+                        )
+                    } else {
+                        showStoreTab()
+                    }
+                }
+            } catch (_: Exception) {
+                mainHandler.post {
+                    contentContainer.removeAllViews()
+                    contentContainer.addView(
+                        infoCard("⚠️ Offline / Connection Error", "Internet check karein aur upar ↻ button dabayein.")
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showMaintenanceScreen(title: String, msg: String) {
+        contentContainer.removeAllViews()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = cardDrawable("#121C33", "#F59E0B")
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+        }
+        box.addView(TextView(this).apply {
+            text = "🛠️ $title"
+            setTextColor(Color.WHITE)
+            textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            background = cardDrawable("#0F172A", "#334155")
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-            setOnClickListener {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                if (clip.isNotBlank()) urlInput.setText(clip)
-                else toast("Clipboard khali hai")
-            }
-        }
-        dlCard.addView(pasteBtn)
-
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(8)
-            ).apply { bottomMargin = dp(8) }
-        }
-        val statusText = TextView(this).apply {
-            text = "Ready to download"
-            setTextColor(Color.parseColor("#34D399"))
-            textSize = 12f
-            setPadding(0, dp(2), 0, dp(10))
-        }
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val mp4Btn = Button(this).apply {
-            text = "🎬 Download MP4"
+            gravity = Gravity.CENTER
+        })
+        box.addView(TextView(this).apply {
+            text = msg
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(16))
+        })
+        box.addView(Button(this).apply {
+            text = "💬 Contact Support Desk"
             setTextColor(Color.WHITE)
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2563EB"))
-                cornerRadius = dp(10).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener {
-                startNativeDownload(urlInput.text.toString().trim(), false, progressBar, statusText)
-            }
-        }
-
-        val mp3Btn = Button(this).apply {
-            text = "🎵 Download MP3"
-            setTextColor(Color.WHITE)
-            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#10B981"))
                 cornerRadius = dp(10).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            setOnClickListener {
-                startNativeDownload(urlInput.text.toString().trim(), true, progressBar, statusText)
-            }
-        }
-
-        btnRow.addView(mp4Btn)
-        btnRow.addView(mp3Btn)
-
-        dlCard.addView(progressBar)
-        dlCard.addView(statusText)
-        dlCard.addView(btnRow)
-        contentContainer.addView(dlCard)
-
-        contentContainer.addView(sectionHeading("SAVED FILES LOCATION"))
-        contentContainer.addView(
-            infoBanner("📁 Phone Storage → Downloads → Solvrik", "Saari downloaded videos aur MP3 audio seedha aapki Gallery / File Manager mein save hoti hain.")
-        )
+            setOnClickListener { openTelegram("SolvrikSupportBot") }
+        })
+        contentContainer.addView(box)
     }
 
-    private fun startNativeDownload(
-        url: String,
-        audioOnly: Boolean,
+    // ==================== TAB 1: SOLVRIK APP STORE (APKs) ====================
+    private fun showStoreTab() {
+        highlightTab(storeTabBtn)
+        contentContainer.removeAllViews()
+
+        val data = storeData
+        if (data == null) {
+            fetchStoreData()
+            return
+        }
+
+        // Self-Update Check for Solvrik Store
+        val latestStoreVer = data.optInt("storeVersionCode", currentStoreVersionCode)
+        val latestStoreName = data.optString("storeVersionName", "3.0.0")
+        val storeApkUrl = data.optString("storeApkUrl", "")
+        if (latestStoreVer > currentStoreVersionCode && storeApkUrl.isNotBlank()) {
+            val updateCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = cardDrawable("#0F2338", "#34D399")
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            updateCard.addView(TextView(this).apply {
+                text = "✨ Solvrik Store Update Available (v$latestStoreName)"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            val pBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                visibility = View.GONE
+            }
+            val pTxt = TextView(this).apply {
+                setTextColor(Color.parseColor("#34D399"))
+                textSize = 11.5f
+                visibility = View.GONE
+            }
+            val updBtn = Button(this).apply {
+                text = "⬇️ Update Store Now"
+                setTextColor(Color.WHITE)
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#10B981"))
+                    cornerRadius = dp(9).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    downloadAndInstallApk("Solvrik-Store-v$latestStoreName.apk", storeApkUrl, pBar, pTxt)
+                }
+            }
+            updateCard.addView(pBar)
+            updateCard.addView(pTxt)
+            updateCard.addView(updBtn)
+            contentContainer.addView(updateCard)
+        }
+
+        contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS (DIRECT INSTALL)"))
+
+        val apps = data.optJSONArray("apps") ?: JSONArray()
+        for (i in 0 until apps.length()) {
+            val app = apps.getJSONObject(i)
+            contentContainer.addView(buildStoreAppCard(app))
+        }
+    }
+
+    private fun buildStoreAppCard(app: JSONObject): View {
+        val name = app.optString("name", "Solvrik App")
+        val pkg = app.optString("packageName", "")
+        val icon = app.optString("icon", "📱")
+        val verName = app.optString("versionName", "1.0")
+        val remoteVerCode = app.optInt("versionCode", 1)
+        val size = app.optString("size", "")
+        val category = app.optString("category", "")
+        val desc = app.optString("desc", "")
+        val apkUrl = app.optString("apkUrl", "")
+        val status = app.optString("status", "coming_soon")
+
+        val installedVerCode = getInstalledVersionCode(pkg)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable("#121C33", "#1E293B")
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val icoView = TextView(this).apply {
+            text = icon
+            textSize = 24f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        }
+
+        val meta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(12)
+            }
+        }
+        meta.addView(TextView(this).apply {
+            text = name
+            setTextColor(Color.WHITE)
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        meta.addView(TextView(this).apply {
+            text = "$category • v$verName • $size"
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 11.5f
+        })
+
+        topRow.addView(icoView)
+        topRow.addView(meta)
+        card.addView(topRow)
+
+        card.addView(TextView(this).apply {
+            text = desc
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 12.5f
+            setPadding(0, dp(8), 0, dp(10))
+        })
+
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        val statusText = TextView(this).apply {
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 11.5f
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(6))
+        }
+        card.addView(progressBar)
+        card.addView(statusText)
+
+        val actionBtn = Button(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            when {
+                status != "live" || apkUrl.isBlank() -> {
+                    text = "⏳ Coming Soon"
+                    setTextColor(Color.parseColor("#FBBF24"))
+                    background = cardDrawable("#1F1B12", "#78350F")
+                    setOnClickListener { toast("$name jald hi Solvrik Store par live hoga!") }
+                }
+                installedVerCode >= remoteVerCode -> {
+                    text = "✅ Installed — Open App"
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#10B981"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    setOnClickListener {
+                        val launch = packageManager.getLaunchIntentForPackage(pkg)
+                        if (launch != null) startActivity(launch) else toast("App launch nahi ho paya")
+                    }
+                }
+                installedVerCode > 0 -> {
+                    text = "⬆️ Update Available (v$verName)"
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#F59E0B"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    setOnClickListener {
+                        downloadAndInstallApk("${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText)
+                    }
+                }
+                else -> {
+                    text = "⬇️ Download & Install ($size)"
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#2563EB"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    setOnClickListener {
+                        downloadAndInstallApk("${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText)
+                    }
+                }
+            }
+        }
+        card.addView(actionBtn)
+        return card
+    }
+
+    private fun downloadAndInstallApk(
+        fileName: String,
+        apkUrl: String,
         progressBar: ProgressBar,
         statusText: TextView
     ) {
-        if (url.isBlank() || !url.startsWith("http")) {
-            toast("Pehle sahi video link paste karein")
-            return
-        }
         if (isDownloading) {
             toast("Ek download pehle se chal raha hai...")
             return
         }
-
         isDownloading = true
         progressBar.visibility = View.VISIBLE
         progressBar.progress = 0
-        statusText.setTextColor(Color.parseColor("#38BDF8"))
-        statusText.text = "Initializing Seal yt-dlp engine..."
+        statusText.visibility = View.VISIBLE
+        statusText.text = "Starting download..."
 
         executor.execute {
             try {
-                if (!ytDlReady) {
-                    YoutubeDL.getInstance().init(applicationContext)
-                    FFmpeg.getInstance().init(applicationContext)
-                    ytDlReady = true
-                }
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                if (dir != null && !dir.exists()) dir.mkdirs()
+                val outFile = File(dir, fileName)
+                if (outFile.exists()) outFile.delete()
 
-                val outDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "Solvrik"
-                )
-                if (!outDir.exists()) outDir.mkdirs()
+                val conn = URL(apkUrl).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                conn.connect()
 
-                val request = YoutubeDLRequest(url)
-                request.addOption("-o", "${outDir.absolutePath}/%(title).60s.%(ext)s")
-                if (audioOnly) {
-                    request.addOption("-x")
-                    request.addOption("--audio-format", "mp3")
-                } else {
-                    request.addOption("-f", "best[ext=mp4]/best")
-                }
+                val totalBytes = conn.contentLengthLong
+                val input = conn.inputStream
+                val output = FileOutputStream(outFile)
+                val buffer = ByteArray(8192)
+                var downloaded = 0L
+                var read: Int
 
-                YoutubeDL.getInstance().execute(request) { progress, eta, _ ->
-                    mainHandler.post {
-                        val p = progress.toInt().coerceIn(0, 100)
-                        progressBar.progress = p
-                        statusText.text = "Downloading... $p% (ETA: ${eta}s)"
+                while (input.read(buffer).also { read = it } != -1) {
+                    output.write(buffer, 0, read)
+                    downloaded += read
+                    if (totalBytes > 0) {
+                        val pct = ((downloaded * 100) / totalBytes).toInt()
+                        mainHandler.post {
+                            progressBar.progress = pct
+                            statusText.text = "Downloading... $pct%"
+                        }
                     }
                 }
+                output.flush()
+                output.close()
+                input.close()
 
                 mainHandler.post {
                     isDownloading = false
                     progressBar.progress = 100
-                    statusText.setTextColor(Color.parseColor("#34D399"))
-                    statusText.text = "✅ Saved in Downloads/Solvrik!"
-                    toast("Download Complete! Check Downloads/Solvrik")
+                    statusText.text = "✅ Download complete — Opening Installer..."
+                    installApkFile(outFile)
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     isDownloading = false
                     progressBar.visibility = View.GONE
-                    statusText.setTextColor(Color.parseColor("#F87171"))
-                    statusText.text = "❌ Error: ${e.message ?: "Download failed"}"
+                    statusText.text = "❌ Download failed: ${e.message ?: "Check internet"}"
                 }
             }
         }
     }
 
-    // ==================== TAB 2: 100% NATIVE OFFLINE TOOLS ====================
-    private fun showToolsTab() {
-        highlightTab(toolsTabBtn)
-        contentContainer.removeAllViews()
-
-        contentContainer.addView(sectionHeading("MATH & FINANCE TOOLS (OFFLINE)"))
-        contentContainer.addView(toolCard("🧮", "Smart Calculator", "Instant expression & percentage math") { openSmartCalcDialog() })
-        contentContainer.addView(toolCard("💰", "GST Calculator (India)", "Add or remove 5%, 12%, 18%, 28% GST") { openGstDialog() })
-        contentContainer.addView(toolCard("🎂", "Age Calculator", "Exact age in years from birth year") { openAgeDialog() })
-        contentContainer.addView(toolCard("📏", "Data Size Converter", "Convert KB ↔ MB ↔ GB for exam forms") { openDataUnitDialog() })
-
-        contentContainer.addView(sectionHeading("TEXT & STUDENT UTILITIES (OFFLINE)"))
-        contentContainer.addView(toolCard("📝", "Word & Char Counter", "Count words, characters & lines") { openWordCounterDialog() })
-        contentContainer.addView(toolCard("🔠", "Text Case Converter", "UPPERCASE, lowercase & Title Case") { openCaseConverterDialog() })
-        contentContainer.addView(toolCard("🔐", "Password Generator", "16-character strong random password") { openPassGenDialog() })
-        contentContainer.addView(toolCard("🧬", "Base64 Encoder / Decoder", "Encode or decode text locally") { openBase64Dialog() })
-    }
-
-    // ==================== TAB 3: LIVE SYNCED NOTES (PYTHONANYWHERE / GITHUB) ====================
-    private fun showNotesTab() {
-        highlightTab(notesTabBtn)
-        contentContainer.removeAllViews()
-
-        contentContainer.addView(sectionHeading("ALL-INDIA NOTES LIBRARY (LIVE SYNC)"))
-
-        val loading = TextView(this).apply {
-            text = "Loading synced notes..."
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 13f
-            setPadding(dp(4), dp(12), 0, dp(12))
-        }
-        contentContainer.addView(loading)
-
-        executor.execute {
-            try {
-                val conn = URL("$notesConfigUrl?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                val text = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(text)
-                val notes = json.optJSONArray("notes") ?: JSONArray()
-
-                mainHandler.post {
-                    contentContainer.removeView(loading)
-                    if (notes.length() == 0) {
-                        contentContainer.addView(infoBanner("No Notes Yet", "Notes sync hote hi yahan dikhenge."))
-                        return@post
-                    }
-                    for (i in 0 until notes.length()) {
-                        val item = notes.getJSONObject(i)
-                        val title = item.optString("title", "Study Note")
-                        val sub = "${item.optString("category", "General")} • ${item.optString("tag", "PDF")}"
-                        val url = item.optString("url", "")
-                        contentContainer.addView(toolCard("📄", title, sub) {
-                            if (url.isNotBlank()) openUrl(url)
-                        })
-                    }
-                }
-            } catch (_: Exception) {
-                mainHandler.post {
-                    loading.text = "⚠️ Internet check karein ya Telegram Notes Bot use karein."
-                    contentContainer.addView(toolCard("🤖", "Open @SolvrikNotesBot", "PythonAnywhere Live Notes Bot") {
-                        openTelegram("SolvrikNotesBot")
-                    })
-                }
+    private fun installApkFile(apkFile: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Installer error: ${e.message}")
         }
     }
 
-    // ==================== TAB 4: PROFILE, LINKS & SUPPORT ====================
-    private fun showProfileTab() {
-        highlightTab(profileTabBtn)
+    private fun getInstalledVersionCode(pkg: String): Long {
+        if (pkg.isBlank()) return -1
+        return try {
+            val info = packageManager.getPackageInfo(pkg, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        } catch (_: PackageManager.NameNotFoundException) {
+            -1
+        }
+    }
+
+    // ==================== TAB 2: BOTS & MINI APPS LAUNCHER ====================
+    private fun showLaunchersTab() {
+        highlightTab(launchTabBtn)
+        contentContainer.removeAllViews()
+
+        contentContainer.addView(sectionHeading("TELEGRAM BOTS (STAGE 1)"))
+        contentContainer.addView(linkRow("🧰", "Solvrik ToolBox Bot", "@SolvrikToolsBot • 165+ Tools") { openTelegram("SolvrikToolsBot") })
+        contentContainer.addView(linkRow("🎬", "Solvrik Media Bot", "@SolvrikMediaBot • Media Tools") { openTelegram("SolvrikMediaBot") })
+        contentContainer.addView(linkRow("📚", "Solvrik Notes Bot", "@SolvrikNotesBot • All-India Notes") { openTelegram("SolvrikNotesBot") })
+
+        contentContainer.addView(sectionHeading("WEB MINI APPS (STAGE 2)"))
+        contentContainer.addView(linkRow("🎨", "Pro Photo & PDF Studio", "solvrikhq.github.io/studio.html") { openUrl("https://solvrikhq.github.io/studio.html") })
+        contentContainer.addView(linkRow("🎧", "Media Web Studio", "solvrikhq.github.io/media.html") { openUrl("https://solvrikhq.github.io/media.html") })
+    }
+
+    // ==================== TAB 3: MENU, SOCIALS & SUPPORT ====================
+    private fun showMenuTab() {
+        highlightTab(menuTabBtn)
         contentContainer.removeAllViews()
 
         contentContainer.addView(
-            infoBanner("🔒 Solvrik Zero-Knowledge Native App", "Saare downloads aur tools aapke apne phone par chalte hain — zero file storage on server.")
+            infoCard("🔒 Solvrik Zero-Knowledge Store", "Lightweight (~4 MB) official app hub. Saare apps direct verify aur auto-update hote hain.")
         )
 
-        contentContainer.addView(sectionHeading("OFFICIAL ECOSYSTEM LINKS"))
-        contentContainer.addView(linkRow("Solvrik Web Hub", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
-        contentContainer.addView(linkRow("Telegram Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
-        contentContainer.addView(linkRow("Instagram", "@solvrik.hq") { openUrl("https://www.instagram.com/solvrik.hq/") })
-        contentContainer.addView(linkRow("YouTube Shorts", "@SolvrikHQ") { openUrl("https://www.youtube.com/@SolvrikHQ") })
+        contentContainer.addView(sectionHeading("OFFICIAL LINKS & SOCIALS"))
+        contentContainer.addView(linkRow("🌐", "Solvrik Web", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
+        contentContainer.addView(linkRow("📢", "Telegram Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
+        contentContainer.addView(linkRow("📸", "Instagram", "@solvrik.hq") { openUrl("https://www.instagram.com/solvrik.hq/") })
+        contentContainer.addView(linkRow("▶️", "YouTube Shorts", "@SolvrikHQ") { openUrl("https://www.youtube.com/@SolvrikHQ") })
 
         contentContainer.addView(sectionHeading("SUPPORT DESK"))
         val supportBox = LinearLayout(this).apply {
@@ -458,7 +581,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         supportBox.addView(TextView(this).apply {
-            text = "Koi help, bug report ya custom bot/app banwana ho toh seedha Support Desk kholein."
+            text = "Koi help, bug report ya custom bot/app query ho toh seedha Support Desk kholein."
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 12.5f
             setPadding(0, dp(4), 0, dp(12))
@@ -477,214 +600,53 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(supportBox)
     }
 
-    // ==================== NATIVE TOOL DIALOGS ====================
-    private fun openSmartCalcDialog() {
-        val input = EditText(this).apply { hint = "e.g. 450 * 18 / 100" }
-        AlertDialog.Builder(this)
-            .setTitle("🧮 Smart Calculator")
-            .setView(input)
-            .setPositiveButton("Calculate") { _, _ ->
-                val expr = input.text.toString().trim()
-                toast("Result: ${evalSimpleExpr(expr)}")
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun evalSimpleExpr(expr: String): String {
-        return try {
-            val clean = expr.replace(" ", "")
-            when {
-                clean.contains("+") -> clean.split("+").sumOf { it.toDouble() }.toString()
-                clean.contains("-") -> {
-                    val p = clean.split("-")
-                    (p[0].toDouble() - p[1].toDouble()).toString()
-                }
-                clean.contains("*") -> {
-                    val p = clean.split("*")
-                    (p[0].toDouble() * p[1].toDouble()).toString()
-                }
-                clean.contains("/") -> {
-                    val p = clean.split("/")
-                    (p[0].toDouble() / p[1].toDouble()).toString()
-                }
-                else -> clean.toDouble().toString()
-            }
-        } catch (_: Exception) {
-            "Use format like 450*18 or 100+25"
-        }
-    }
-
-    private fun openGstDialog() {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(4))
-        }
-        val amt = EditText(this).apply {
-            hint = "Amount (₹)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        }
-        val rate = EditText(this).apply {
-            hint = "GST % (e.g. 18)"
-            setText("18")
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        }
-        box.addView(amt)
-        box.addView(rate)
-        AlertDialog.Builder(this)
-            .setTitle("💰 GST Calculator")
-            .setView(box)
-            .setPositiveButton("Calculate") { _, _ ->
-                val a = amt.text.toString().toDoubleOrNull() ?: 0.0
-                val r = rate.text.toString().toDoubleOrNull() ?: 18.0
-                val gst = a * r / 100.0
-                val total = a + gst
-                AlertDialog.Builder(this)
-                    .setTitle("GST Result")
-                    .setMessage("Base: ₹%.2f\nGST (%.1f%%): ₹%.2f\nTotal: ₹%.2f".format(a, r, gst, total))
-                    .setPositiveButton("OK", null).show()
-            }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openAgeDialog() {
-        val input = EditText(this).apply {
-            hint = "Birth Year (e.g. 2004)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        AlertDialog.Builder(this)
-            .setTitle("🎂 Age Calculator")
-            .setView(input)
-            .setPositiveButton("Check") { _, _ ->
-                val y = input.text.toString().toIntOrNull() ?: 2000
-                val cur = Calendar.getInstance().get(Calendar.YEAR)
-                toast("Approx Age: ${cur - y} years")
-            }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openDataUnitDialog() {
-        val input = EditText(this).apply {
-            hint = "Enter size in MB (e.g. 2.5)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        }
-        AlertDialog.Builder(this)
-            .setTitle("📏 Data Converter")
-            .setView(input)
-            .setPositiveButton("Convert") { _, _ ->
-                val mb = input.text.toString().toDoubleOrNull() ?: 0.0
-                val kb = mb * 1024
-                val gb = mb / 1024
-                AlertDialog.Builder(this)
-                    .setTitle("Converted Size")
-                    .setMessage("%.2f MB =\n• %.0f KB\n• %.4f GB".format(mb, kb, gb))
-                    .setPositiveButton("OK", null).show()
-            }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openWordCounterDialog() {
-        val input = EditText(this).apply { hint = "Paste or type text here..." }
-        AlertDialog.Builder(this)
-            .setTitle("📝 Word Counter")
-            .setView(input)
-            .setPositiveButton("Count") { _, _ ->
-                val t = input.text.toString().trim()
-                val words = if (t.isEmpty()) 0 else t.split(Regex("\\s+")).size
-                toast("Words: $words | Chars: ${t.length}")
-            }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openCaseConverterDialog() {
-        val input = EditText(this).apply { hint = "Enter text..." }
-        AlertDialog.Builder(this)
-            .setTitle("🔠 Case Converter")
-            .setView(input)
-            .setPositiveButton("UPPERCASE") { _, _ -> copyText(input.text.toString().uppercase()) }
-            .setNeutralButton("lowercase") { _, _ -> copyText(input.text.toString().lowercase()) }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openPassGenDialog() {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*"
-        val pwd = (1..16).map { chars[Random.nextInt(chars.length)] }.joinToString("")
-        AlertDialog.Builder(this)
-            .setTitle("🔐 Strong Password")
-            .setMessage(pwd)
-            .setPositiveButton("Copy") { _, _ -> copyText(pwd) }
-            .setNegativeButton("Close", null).show()
-    }
-
-    private fun openBase64Dialog() {
-        val input = EditText(this).apply { hint = "Enter text to encode..." }
-        AlertDialog.Builder(this)
-            .setTitle("🧬 Base64 Encoder")
-            .setView(input)
-            .setPositiveButton("Encode & Copy") { _, _ ->
-                val encoded = Base64.encodeToString(input.text.toString().toByteArray(), Base64.NO_WRAP)
-                copyText(encoded)
-            }
-            .setNegativeButton("Close", null).show()
-    }
-
     // ==================== UI HELPERS ====================
-    private fun toolCard(icon: String, title: String, desc: String, onClick: () -> Unit): View {
+    private fun linkRow(icon: String, title: String, sub: String, onClick: () -> Unit): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = cardDrawable("#121C33", "#1E293B")
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(9) }
+            ).apply { bottomMargin = dp(8) }
 
-            val ico = TextView(this@MainActivity).apply {
+            addView(TextView(this@MainActivity).apply {
                 text = icon
-                textSize = 21f
+                textSize = 20f
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
                 gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#1E293B"))
-                    cornerRadius = dp(11).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            }
-            val mid = LinearLayout(this@MainActivity).apply {
+            })
+            val col = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(12)
+                    marginStart = dp(10)
                 }
             }
-            mid.addView(TextView(this@MainActivity).apply {
+            col.addView(TextView(this@MainActivity).apply {
                 text = title
                 setTextColor(Color.WHITE)
-                textSize = 14.5f
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
             })
-            mid.addView(TextView(this@MainActivity).apply {
-                text = desc
+            col.addView(TextView(this@MainActivity).apply {
+                text = sub
                 setTextColor(Color.parseColor("#94A3B8"))
-                textSize = 12f
+                textSize = 11.5f
             })
-            val arrow = TextView(this@MainActivity).apply {
-                text = "›"
+            addView(col)
+            addView(TextView(this@MainActivity).apply {
+                text = "↗"
                 setTextColor(Color.parseColor("#60A5FA"))
-                textSize = 22f
+                textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
-            }
-            addView(ico)
-            addView(mid)
-            addView(arrow)
+            })
             setOnClickListener { onClick() }
         }
     }
 
-    private fun linkRow(title: String, sub: String, onClick: () -> Unit): View {
-        return toolCard("🔗", title, sub, onClick)
-    }
-
-    private fun infoBanner(title: String, desc: String): View {
+    private fun infoCard(title: String, desc: String): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardDrawable("#0F172A", "#1E293B")
@@ -696,7 +658,7 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 text = title
                 setTextColor(Color.WHITE)
-                textSize = 13.5f
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
             })
             addView(TextView(this@MainActivity).apply {
@@ -721,7 +683,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeBottomTab(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 11.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { onClick() }
@@ -729,7 +691,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun highlightTab(activeBtn: Button) {
-        listOf(dlTabBtn, toolsTabBtn, notesTabBtn, profileTabBtn).forEach { b ->
+        listOf(storeTabBtn, launchTabBtn, menuTabBtn).forEach { b ->
             val selected = (b == activeBtn)
             b.setTextColor(if (selected) Color.parseColor("#60A5FA") else Color.parseColor("#94A3B8"))
             b.setBackgroundColor(if (selected) Color.parseColor("#172554") else Color.TRANSPARENT)
@@ -742,12 +704,6 @@ class MainActivity : AppCompatActivity() {
             setStroke(dp(1), Color.parseColor(strokeHex))
             cornerRadius = dp(14).toFloat()
         }
-    }
-
-    private fun copyText(text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Solvrik", text))
-        toast("Copied to clipboard!")
     }
 
     private fun openTelegram(username: String) {
