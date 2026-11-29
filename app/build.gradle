@@ -11,17 +11,35 @@ android {
         applicationId "com.solvrikhq.store"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "3.0.0"
+        versionCode 4
+        versionName "4.0.0"
+    }
+
+    signingConfigs {
+        solvrikSign {
+            def ksFile = file("solvrik.jks")
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword "solvrik2026"
+                keyAlias "solvrik"
+                keyPassword "solvrik2026"
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (file("solvrik.jks").exists()) {
+                signingConfig signingConfigs.solvrikSign
+            }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
             minifyEnabled false
+            if (file("solvrik.jks").exists()) {
+                signingConfig signingConfigs.solvrikSign
+            }
         }
     }
 
