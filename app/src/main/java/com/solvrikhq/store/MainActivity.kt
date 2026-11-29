@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
     private val telemetryBaseUrl = "https://solvrik-core.onrender.com"
-    private val currentStoreVersionCode = 6
+    private val currentStoreVersionCode = 7
     private val notifChannelId = "solvrik_store_dl"
     private val notifId = 1001
     private val adminPin = "2026"
@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(cText); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v5.0"
+            text = "Official App Hub • v5.1"
             setTextColor(Color.parseColor("#10B981")); textSize = 11.5f
         })
 
@@ -193,7 +193,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomBar)
 
         setContentView(root)
-        sendAnonymousPing("store", "5.0.0")
+        sendAnonymousPing("store", "5.1.0")
         fetchStoreData()
     }
 
@@ -212,7 +212,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (storeData != null && activeDownloadPkg == null) showStoreTab()
+        if (storeData != null && activeDownloadPkg == null) {
+            showStoreTab()
+            // Delayed re-check because Android PackageManager updates 500-900ms after installer closes
+            mainHandler.postDelayed({
+                if (storeData != null && activeDownloadPkg == null) showStoreTab()
+            }, 900)
+        }
     }
 
     private fun sendAnonymousPing(appId: String, version: String) {
@@ -249,7 +255,7 @@ class MainActivity : AppCompatActivity() {
                     if (ann.isNotBlank()) { announceBanner.text = ann; announceBanner.visibility = View.VISIBLE }
 
                     val remoteStoreCode = json.optInt("storeVersionCode", currentStoreVersionCode)
-                    val remoteStoreVer = json.optString("storeVersionName", "5.0.0")
+                    val remoteStoreVer = json.optString("storeVersionName", "5.1.0")
                     val remoteStoreApk = json.optString("storeApkUrl", "")
                     if (remoteStoreCode > currentStoreVersionCode && remoteStoreApk.isNotBlank()) {
                         showDirectStoreUpdatePopup(remoteStoreVer, remoteStoreApk)
@@ -268,7 +274,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDirectStoreUpdatePopup(verName: String, apkUrl: String) {
         AlertDialog.Builder(this)
             .setTitle("🚀 Solvrik Store Update (v$verName)")
-            .setMessage("Solvrik Store ka naya version (v$verName) available hai. Bina uninstall kiye seedha install karne ke liye 'Install Latest Update' dabayein.")
+            .setMessage("Solvrik Store ka naya version (v$verName) available hai. Seedha install karne ke liye 'Install Latest Update' dabayein.")
             .setCancelable(false)
             .setPositiveButton("⬇️ Install Latest Update") { _, _ ->
                 toast("Downloading Solvrik Store v$verName...")
@@ -408,7 +414,6 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    // ==================== ADMIN PANEL (PIN PROTECTED) ====================
     private fun promptAdminLogin() {
         val input = EditText(this).apply {
             hint = "Enter Admin PIN"
@@ -418,11 +423,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("🛡️ Solvrik HQ Admin")
             .setView(input)
             .setPositiveButton("Unlock") { _, _ ->
-                if (input.text.toString() == adminPin) {
-                    showAdminDashboard()
-                } else {
-                    toast("❌ Wrong PIN")
-                }
+                if (input.text.toString() == adminPin) showAdminDashboard() else toast("❌ Wrong PIN")
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -469,9 +470,7 @@ class MainActivity : AppCompatActivity() {
                         "• Store Users: ${res.optInt("store_users", 0)} | Media Users: ${res.optInt("media_users", 0)}"
                 }
             } catch (_: Exception) {
-                mainHandler.post {
-                    statsText.text = "Telemetry API pending on solvrik-core (Add endpoint in app.py to view live counts)."
-                }
+                mainHandler.post { statsText.text = "Telemetry API pending on solvrik-core." }
             }
         }
 
@@ -588,7 +587,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMenuTab() {
         highlightTab(menuTabBtn); contentContainer.removeAllViews()
-        contentContainer.addView(infoCard("🔒 Solvrik Official Store v5.0", "Direct APK install, auto-update popups & Pre-Registration for upcoming apps."))
+        contentContainer.addView(infoCard("🔒 Solvrik Official Store v5.1", "Direct APK install, auto-update popups & Pre-Registration for upcoming apps."))
         contentContainer.addView(sectionHeading("OFFICIAL LINKS & SUPPORT"))
         contentContainer.addView(linkRow("💬", "Support Desk", "@SolvrikSupportBot") { openTelegram("SolvrikSupportBot") })
         contentContainer.addView(linkRow("📢", "Official Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
