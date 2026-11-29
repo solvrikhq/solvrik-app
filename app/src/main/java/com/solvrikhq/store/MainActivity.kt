@@ -1,5 +1,6 @@
 package com.solvrikhq.store
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,24 +10,39 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var contentContainer: LinearLayout
     private lateinit var homeTabBtn: Button
-    private lateinit var studiosTabBtn: Button
+    private lateinit var miniAppsTabBtn: Button
     private lateinit var profileTabBtn: Button
 
+    // In-App Tool Workspace Overlay
+    private lateinit var toolOverlay: LinearLayout
+    private lateinit var toolTitleView: TextView
+    private lateinit var toolWebView: WebView
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserRequestCode = 1001
+
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val masterFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#050811"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -34,7 +50,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top App Header
+        // 1. MAIN NATIVE SHELL
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -61,25 +85,22 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(12)
             }
         }
-        val appTitle = TextView(this).apply {
-            text = "Solvrik App"
+        titleCol.addView(TextView(this).apply {
+            text = "Solvrik Store"
             setTextColor(Color.WHITE)
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-        }
-        val appSub = TextView(this).apply {
-            text = "Zero-Knowledge Native Hub"
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "In-App Zero-Knowledge Hub"
             setTextColor(Color.parseColor("#34D399"))
             textSize = 11.5f
-        }
-        titleCol.addView(appTitle)
-        titleCol.addView(appSub)
+        })
 
         topBar.addView(logoBadge)
         topBar.addView(titleCol)
         root.addView(topBar)
 
-        // Scrollable Body
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             setPadding(dp(14), dp(12), dp(14), dp(16))
@@ -91,87 +112,207 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(contentContainer)
         root.addView(scroll)
 
-        // Bottom Native Navigation Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#090F1C"))
             setPadding(dp(8), dp(8), dp(8), dp(10))
         }
-
-        homeTabBtn = makeBottomTab("🏠 Home") { showHomeTab() }
-        studiosTabBtn = makeBottomTab("⚡ Studios") { showStudiosTab() }
+        homeTabBtn = makeBottomTab("🏠 Store") { showHomeTab() }
+        miniAppsTabBtn = makeBottomTab("⚡ Mini Apps") { showMiniAppsTab() }
         profileTabBtn = makeBottomTab("👤 Profile") { showProfileTab() }
 
         bottomBar.addView(homeTabBtn)
-        bottomBar.addView(studiosTabBtn)
+        bottomBar.addView(miniAppsTabBtn)
         bottomBar.addView(profileTabBtn)
         root.addView(bottomBar)
 
-        setContentView(root)
+        // 2. IN-APP TOOL OVERLAY (Runs Studio & Media INSIDE the App)
+        toolOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#050811"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val toolHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#090F1C"))
+            setPadding(dp(12), dp(10), dp(14), dp(10))
+        }
+        val backBtn = Button(this).apply {
+            text = "← Back"
+            setTextColor(Color.WHITE)
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = dp(9).toFloat()
+            }
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setOnClickListener { closeInAppTool() }
+        }
+        toolTitleView = TextView(this).apply {
+            text = "Solvrik Tool"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val localBadge = TextView(this).apply {
+            text = "🔒 Local"
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        toolHeader.addView(backBtn)
+        toolHeader.addView(toolTitleView)
+        toolHeader.addView(localBadge)
+
+        toolWebView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#050811"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        toolWebView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            userAgentString = userAgentString.replace("; wv", "")
+        }
+        toolWebView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val host = uri.host?.lowercase() ?: ""
+                if (host.contains("solvrikhq.github.io")) return false
+                openUrl(uri.toString())
+                return true
+            }
+        }
+        toolWebView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                this@MainActivity.filePathCallback?.onReceiveValue(null)
+                this@MainActivity.filePathCallback = filePathCallback
+                return try {
+                    val intent = fileChooserParams?.createIntent()
+                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                    startActivityForResult(intent, fileChooserRequestCode)
+                    true
+                } catch (_: Exception) {
+                    this@MainActivity.filePathCallback = null
+                    false
+                }
+            }
+        }
+
+        toolOverlay.addView(toolHeader)
+        toolOverlay.addView(toolWebView)
+
+        masterFrame.addView(root)
+        masterFrame.addView(toolOverlay)
+        setContentView(masterFrame)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (toolOverlay.visibility == View.VISIBLE) {
+                    if (toolWebView.canGoBack()) toolWebView.goBack() else closeInAppTool()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
         showHomeTab()
+    }
+
+    private fun openInAppTool(title: String, url: String) {
+        toolTitleView.text = title
+        toolOverlay.visibility = View.VISIBLE
+        toolWebView.clearCache(true)
+        toolWebView.loadUrl("$url?v=${System.currentTimeMillis()}")
+    }
+
+    private fun closeInAppTool() {
+        toolOverlay.visibility = View.GONE
+        toolWebView.loadUrl("about:blank")
     }
 
     private fun showHomeTab() {
         highlightTab(homeTabBtn)
         contentContainer.removeAllViews()
 
-        contentContainer.addView(sectionHeading("APP EDITION BOTS & SUITES"))
+        contentContainer.addView(sectionHeading("IN-APP SMART TOOLS (NO EXTERNAL REDIRECT)"))
         contentContainer.addView(
             appCard(
                 icon = "🧰",
-                title = "Solvrik ToolBox · App Edition",
-                desc = "165+ tools, PDF Ink Saver & 20KB exam photo",
-                tag = "APP EDITION • INSTANT",
-                btnText = "Launch",
-                accentGreen = true
-            ) { openTelegram("SolvrikToolsBot") }
+                title = "Solvrik ToolBox · Pro Studio",
+                desc = "4-corner crop, exact KB/MB & PDF Ink Saver",
+                tag = "RUNS IN-APP • 100% LOCAL",
+                btnText = "Open",
+                accentGreen = false
+            ) { openInAppTool("Solvrik ToolBox", "https://solvrikhq.github.io/studio.html") }
         )
         contentContainer.addView(
             appCard(
                 icon = "🎬",
-                title = "Solvrik Media · App Edition",
-                desc = "Media downloader, audio tools & video trimmer",
-                tag = "APP EDITION • FAST",
-                btnText = "Launch",
-                accentGreen = true
-            ) { openTelegram("SolvrikMediaBot") }
+                title = "Solvrik Media Studio",
+                desc = "500MB+ audio extract, video trim & volume boost",
+                tag = "RUNS IN-APP • FAST",
+                btnText = "Open",
+                accentGreen = false
+            ) { openInAppTool("Solvrik Media Studio", "https://solvrikhq.github.io/media.html") }
         )
         contentContainer.addView(
             appCard(
                 icon = "📚",
-                title = "Solvrik Notes · App Edition",
+                title = "Solvrik All-India Notes",
                 desc = "CBSE, State Boards, JEE, NEET & SSC library",
-                tag = "APP EDITION • FREE LIBRARY",
-                btnText = "Launch",
+                tag = "STUDY LIBRARY",
+                btnText = "Open",
                 accentGreen = true
             ) { openTelegram("SolvrikNotesBot") }
         )
     }
 
-    private fun showStudiosTab() {
-        highlightTab(studiosTabBtn)
+    private fun showMiniAppsTab() {
+        highlightTab(miniAppsTabBtn)
         contentContainer.removeAllViews()
 
-        contentContainer.addView(sectionHeading("ON-DEVICE STUDIOS"))
+        contentContainer.addView(sectionHeading("ON-DEVICE MINI APPS"))
         contentContainer.addView(
             appCard(
                 icon = "🎨",
-                title = "Solvrik Pro Studio",
-                desc = "4-corner crop, exact KB/MB & PDF Ink Saver",
+                title = "Pro Photo & PDF Studio",
+                desc = "Exam forms, ID cards & clean print PDFs",
                 tag = "100% LOCAL PRIVACY",
-                btnText = "Open",
+                btnText = "Launch",
                 accentGreen = false
-            ) { openUrl("https://solvrikhq.github.io/studio.html") }
+            ) { openInAppTool("Pro Studio", "https://solvrikhq.github.io/studio.html") }
         )
         contentContainer.addView(
             appCard(
                 icon = "🎧",
-                title = "Solvrik Media Studio",
-                desc = "500MB+ audio extract, trim & volume boost",
+                title = "Audio & Video Studio",
+                desc = "Extract WAV audio, trim & compress clips",
                 tag = "ON-DEVICE ENGINE",
-                btnText = "Open",
+                btnText = "Launch",
                 accentGreen = false
-            ) { openUrl("https://solvrikhq.github.io/media.html") }
+            ) { openInAppTool("Media Studio", "https://solvrikhq.github.io/media.html") }
         )
     }
 
@@ -201,11 +342,10 @@ class MainActivity : AppCompatActivity() {
         })
         contentContainer.addView(profileCard)
 
-        contentContainer.addView(sectionHeading("ALL TOOLS & WEB LINKS"))
-        contentContainer.addView(linkRow("Solvrik Store Hub", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
-        contentContainer.addView(linkRow("Chrome Shortcut Page", "solvrikhq.github.io/app.html") { openUrl("https://solvrikhq.github.io/app.html") })
-        contentContainer.addView(linkRow("Pro Studio", "Photo & PDF Ink Saver") { openUrl("https://solvrikhq.github.io/studio.html") })
-        contentContainer.addView(linkRow("Media Studio", "Audio Extractor & Trimmer") { openUrl("https://solvrikhq.github.io/media.html") })
+        contentContainer.addView(sectionHeading("WEB & TOOL LINKS"))
+        contentContainer.addView(linkRow("Solvrik Web (Main Website)", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
+        contentContainer.addView(linkRow("Pro Studio Mini App", "Runs inside Solvrik Store") { openInAppTool("Pro Studio", "https://solvrikhq.github.io/studio.html") })
+        contentContainer.addView(linkRow("Media Studio Mini App", "Runs inside Solvrik Store") { openInAppTool("Media Studio", "https://solvrikhq.github.io/media.html") })
 
         contentContainer.addView(sectionHeading("SOCIAL LINKS"))
         contentContainer.addView(linkRow("Telegram Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
@@ -380,7 +520,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun highlightTab(activeBtn: Button) {
-        listOf(homeTabBtn, studiosTabBtn, profileTabBtn).forEach { b ->
+        listOf(homeTabBtn, miniAppsTabBtn, profileTabBtn).forEach { b ->
             val selected = (b == activeBtn)
             b.setTextColor(if (selected) Color.parseColor("#60A5FA") else Color.parseColor("#94A3B8"))
             b.setBackgroundColor(if (selected) Color.parseColor("#172554") else Color.TRANSPARENT)
@@ -408,6 +548,17 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == fileChooserRequestCode) {
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb == null) return
+            val results = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            cb.onReceiveValue(results)
         }
     }
 
