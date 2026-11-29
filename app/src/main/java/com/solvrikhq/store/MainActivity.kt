@@ -1,5 +1,9 @@
 package com.solvrikhq.store
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -21,6 +25,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +36,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -41,24 +49,35 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
-    private val currentStoreVersionCode = 3
+    private val currentStoreVersionCode = 4
+    private val notifChannelId = "solvrik_store_dl"
+    private val notifId = 1001
 
     private var storeData: JSONObject? = null
-    private var isDownloading = false
+    private var activeDownloadPkg: String? = null
+    private var activeProgressPct: Int = 0
+    private val cancelRequested = AtomicBoolean(false)
+
+    // Live references to active card UI so returning to tab restores progress
+    private var liveProgressBar: ProgressBar? = null
+    private var liveStatusText: TextView? = null
+    private var liveCancelBtn: Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setupNotifChannel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#050811"))
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-        // Top Header
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -81,9 +100,7 @@ class MainActivity : AppCompatActivity() {
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(12)
-            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         }
         titleCol.addView(TextView(this).apply {
             text = "Solvrik Store"
@@ -92,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v3.0"
+            text = "Official App Hub • v4.0"
             setTextColor(Color.parseColor("#34D399"))
             textSize = 11.5f
         })
@@ -111,7 +128,6 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(refreshBtn)
         root.addView(topBar)
 
-        // Announcement Banner
         announceBanner = TextView(this).apply {
             setBackgroundColor(Color.parseColor("#102347"))
             setTextColor(Color.parseColor("#93C5FD"))
@@ -122,22 +138,17 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(announceBanner)
 
-        // Scrollable Body
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             setPadding(dp(14), dp(12), dp(14), dp(16))
         }
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         scroll.addView(contentContainer)
         root.addView(scroll)
 
-        // Bottom 3-Tab Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#090F1C"))
@@ -154,6 +165,13 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         fetchStoreData()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (storeData != null && activeDownloadPkg == null) {
+            showStoreTab()
+        }
     }
 
     private fun fetchStoreData() {
@@ -181,130 +199,30 @@ class MainActivity : AppCompatActivity() {
                         announceBanner.text = ann
                         announceBanner.visibility = View.VISIBLE
                     }
-                    if (json.optBoolean("maintenance", false)) {
-                        showMaintenanceScreen(
-                            json.optString("maintenanceTitle", "Solvrik Store Upgrading"),
-                            json.optString("maintenanceMsg", "Kuch minutes mein wapas check karein.")
-                        )
-                    } else {
-                        showStoreTab()
-                    }
+                    showStoreTab()
                 }
             } catch (_: Exception) {
                 mainHandler.post {
                     contentContainer.removeAllViews()
-                    contentContainer.addView(
-                        infoCard("⚠️ Offline / Connection Error", "Internet check karein aur upar ↻ button dabayein.")
-                    )
+                    contentContainer.addView(infoCard("⚠️ Offline / Connection Error", "Internet check karein aur upar ↻ button dabayein."))
                 }
             }
         }
     }
 
-    private fun showMaintenanceScreen(title: String, msg: String) {
-        contentContainer.removeAllViews()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = cardDrawable("#121C33", "#F59E0B")
-            setPadding(dp(20), dp(24), dp(20), dp(24))
-        }
-        box.addView(TextView(this).apply {
-            text = "🛠️ $title"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        })
-        box.addView(TextView(this).apply {
-            text = msg
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(16))
-        })
-        box.addView(Button(this).apply {
-            text = "💬 Contact Support Desk"
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#10B981"))
-                cornerRadius = dp(10).toFloat()
-            }
-            setOnClickListener { openTelegram("SolvrikSupportBot") }
-        })
-        contentContainer.addView(box)
-    }
-
-    // ==================== TAB 1: SOLVRIK APP STORE (APKs) ====================
     private fun showStoreTab() {
         highlightTab(storeTabBtn)
         contentContainer.removeAllViews()
 
-        val data = storeData
-        if (data == null) {
+        val data = storeData ?: run {
             fetchStoreData()
             return
         }
 
-        // Self-Update Check for Solvrik Store
-        val latestStoreVer = data.optInt("storeVersionCode", currentStoreVersionCode)
-        val latestStoreName = data.optString("storeVersionName", "3.0.0")
-        val storeApkUrl = data.optString("storeApkUrl", "")
-        if (latestStoreVer > currentStoreVersionCode && storeApkUrl.isNotBlank()) {
-            val updateCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = cardDrawable("#0F2338", "#34D399")
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            }
-            updateCard.addView(TextView(this).apply {
-                text = "✨ Solvrik Store Update Available (v$latestStoreName)"
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            val pBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 100
-                visibility = View.GONE
-            }
-            val pTxt = TextView(this).apply {
-                setTextColor(Color.parseColor("#34D399"))
-                textSize = 11.5f
-                visibility = View.GONE
-            }
-            val updBtn = Button(this).apply {
-                text = "⬇️ Update Store Now"
-                setTextColor(Color.WHITE)
-                textSize = 12.5f
-                typeface = Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#10B981"))
-                    cornerRadius = dp(9).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
-                setOnClickListener {
-                    downloadAndInstallApk("Solvrik-Store-v$latestStoreName.apk", storeApkUrl, pBar, pTxt)
-                }
-            }
-            updateCard.addView(pBar)
-            updateCard.addView(pTxt)
-            updateCard.addView(updBtn)
-            contentContainer.addView(updateCard)
-        }
-
         contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS (DIRECT INSTALL)"))
-
         val apps = data.optJSONArray("apps") ?: JSONArray()
         for (i in 0 until apps.length()) {
-            val app = apps.getJSONObject(i)
-            contentContainer.addView(buildStoreAppCard(app))
+            contentContainer.addView(buildStoreAppCard(apps.getJSONObject(i)))
         }
     }
 
@@ -321,22 +239,21 @@ class MainActivity : AppCompatActivity() {
         val status = app.optString("status", "coming_soon")
 
         val installedVerCode = getInstalledVersionCode(pkg)
+        val isThisDownloading = (activeDownloadPkg == pkg)
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardDrawable("#121C33", "#1E293B")
             setPadding(dp(14), dp(14), dp(14), dp(14))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
         }
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
         val icoView = TextView(this).apply {
             text = icon
             textSize = 24f
@@ -347,25 +264,12 @@ class MainActivity : AppCompatActivity() {
             }
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         }
-
         val meta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(12)
-            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         }
-        meta.addView(TextView(this).apply {
-            text = name
-            setTextColor(Color.WHITE)
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        meta.addView(TextView(this).apply {
-            text = "$category • v$verName • $size"
-            setTextColor(Color.parseColor("#34D399"))
-            textSize = 11.5f
-        })
-
+        meta.addView(TextView(this).apply { text = name; setTextColor(Color.WHITE); textSize = 15.5f; typeface = Typeface.DEFAULT_BOLD })
+        meta.addView(TextView(this).apply { text = "$category • v$verName • $size"; setTextColor(Color.parseColor("#34D399")); textSize = 11.5f })
         topRow.addView(icoView)
         topRow.addView(meta)
         card.addView(topRow)
@@ -379,27 +283,50 @@ class MainActivity : AppCompatActivity() {
 
         val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply {
-                bottomMargin = dp(6)
-            }
+            progress = if (isThisDownloading) activeProgressPct else 0
+            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply { bottomMargin = dp(6) }
         }
         val statusText = TextView(this).apply {
             setTextColor(Color.parseColor("#38BDF8"))
             textSize = 11.5f
-            visibility = View.GONE
+            text = if (isThisDownloading) "Downloading... $activeProgressPct%" else ""
+            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
             setPadding(0, 0, 0, dp(6))
         }
+        val cancelBtn = Button(this).apply {
+            text = "✖ Cancel Download"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EF4444"))
+                cornerRadius = dp(9).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+            setOnClickListener {
+                cancelRequested.set(true)
+                toast("Cancelling download...")
+            }
+        }
+
+        if (isThisDownloading) {
+            liveProgressBar = progressBar
+            liveStatusText = statusText
+            liveCancelBtn = cancelBtn
+        }
+
         card.addView(progressBar)
         card.addView(statusText)
+        card.addView(cancelBtn)
 
         val actionBtn = Button(this).apply {
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             when {
                 status != "live" || apkUrl.isBlank() -> {
                     text = "⏳ Coming Soon"
@@ -410,10 +337,7 @@ class MainActivity : AppCompatActivity() {
                 installedVerCode >= remoteVerCode -> {
                     text = "✅ Installed — Open App"
                     setTextColor(Color.WHITE)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#10B981"))
-                        cornerRadius = dp(10).toFloat()
-                    }
+                    background = GradientDrawable().apply { setColor(Color.parseColor("#10B981")); cornerRadius = dp(10).toFloat() }
                     setOnClickListener {
                         val launch = packageManager.getLaunchIntentForPackage(pkg)
                         if (launch != null) startActivity(launch) else toast("App launch nahi ho paya")
@@ -422,23 +346,17 @@ class MainActivity : AppCompatActivity() {
                 installedVerCode > 0 -> {
                     text = "⬆️ Update Available (v$verName)"
                     setTextColor(Color.WHITE)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#F59E0B"))
-                        cornerRadius = dp(10).toFloat()
-                    }
+                    background = GradientDrawable().apply { setColor(Color.parseColor("#F59E0B")); cornerRadius = dp(10).toFloat() }
                     setOnClickListener {
-                        downloadAndInstallApk("${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText)
+                        downloadAndInstallApk(pkg, "${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText, cancelBtn)
                     }
                 }
                 else -> {
                     text = "⬇️ Download & Install ($size)"
                     setTextColor(Color.WHITE)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#2563EB"))
-                        cornerRadius = dp(10).toFloat()
-                    }
+                    background = GradientDrawable().apply { setColor(Color.parseColor("#2563EB")); cornerRadius = dp(10).toFloat() }
                     setOnClickListener {
-                        downloadAndInstallApk("${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText)
+                        downloadAndInstallApk(pkg, "${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText, cancelBtn)
                     }
                 }
             }
@@ -448,20 +366,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadAndInstallApk(
+        pkg: String,
         fileName: String,
         apkUrl: String,
         progressBar: ProgressBar,
-        statusText: TextView
+        statusText: TextView,
+        cancelBtn: Button
     ) {
-        if (isDownloading) {
-            toast("Ek download pehle se chal raha hai...")
+        if (activeDownloadPkg != null) {
+            toast("Ek download pehle se chal raha hai — Cancel button use karein")
             return
         }
-        isDownloading = true
+        activeDownloadPkg = pkg
+        activeProgressPct = 0
+        cancelRequested.set(false)
+        liveProgressBar = progressBar
+        liveStatusText = statusText
+        liveCancelBtn = cancelBtn
+
         progressBar.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.visibility = View.VISIBLE
-        statusText.text = "Starting download..."
+        statusText.text = "Connecting..."
+        cancelBtn.visibility = View.VISIBLE
+        updateNotif("Downloading $fileName", "0%", 0, true)
 
         executor.execute {
             try {
@@ -484,13 +412,21 @@ class MainActivity : AppCompatActivity() {
                 var read: Int
 
                 while (input.read(buffer).also { read = it } != -1) {
+                    if (cancelRequested.get()) {
+                        output.close()
+                        input.close()
+                        outFile.delete()
+                        throw Exception("Cancelled by user")
+                    }
                     output.write(buffer, 0, read)
                     downloaded += read
                     if (totalBytes > 0) {
                         val pct = ((downloaded * 100) / totalBytes).toInt()
+                        activeProgressPct = pct
+                        updateNotif("Downloading $fileName", "$pct%", pct, true)
                         mainHandler.post {
-                            progressBar.progress = pct
-                            statusText.text = "Downloading... $pct%"
+                            liveProgressBar?.progress = pct
+                            liveStatusText?.text = "Downloading... $pct%"
                         }
                     }
                 }
@@ -499,16 +435,20 @@ class MainActivity : AppCompatActivity() {
                 input.close()
 
                 mainHandler.post {
-                    isDownloading = false
-                    progressBar.progress = 100
-                    statusText.text = "✅ Download complete — Opening Installer..."
+                    activeDownloadPkg = null
+                    liveProgressBar?.progress = 100
+                    liveStatusText?.text = "✅ Opening Installer..."
+                    liveCancelBtn?.visibility = View.GONE
+                    cancelNotif()
                     installApkFile(outFile)
                 }
             } catch (e: Exception) {
                 mainHandler.post {
-                    isDownloading = false
-                    progressBar.visibility = View.GONE
-                    statusText.text = "❌ Download failed: ${e.message ?: "Check internet"}"
+                    activeDownloadPkg = null
+                    liveProgressBar?.visibility = View.GONE
+                    liveCancelBtn?.visibility = View.GONE
+                    liveStatusText?.text = if (cancelRequested.get()) "Download cancelled" else "❌ Failed: ${e.message}"
+                    cancelNotif()
                 }
             }
         }
@@ -538,110 +478,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== TAB 2: BOTS & MINI APPS LAUNCHER ====================
+    private fun setupNotifChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(notifChannelId, "Store Downloads", NotificationManager.IMPORTANCE_LOW)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
+        }
+    }
+
+    private fun updateNotif(title: String, text: String, pct: Int, ongoing: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val b = NotificationCompat.Builder(this, notifChannelId)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, pct, pct == 0)
+        nm.notify(notifId, b.build())
+    }
+
+    private fun cancelNotif() {
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(notifId)
+    }
+
     private fun showLaunchersTab() {
         highlightTab(launchTabBtn)
         contentContainer.removeAllViews()
-
         contentContainer.addView(sectionHeading("TELEGRAM BOTS (STAGE 1)"))
         contentContainer.addView(linkRow("🧰", "Solvrik ToolBox Bot", "@SolvrikToolsBot • 165+ Tools") { openTelegram("SolvrikToolsBot") })
         contentContainer.addView(linkRow("🎬", "Solvrik Media Bot", "@SolvrikMediaBot • Media Tools") { openTelegram("SolvrikMediaBot") })
         contentContainer.addView(linkRow("📚", "Solvrik Notes Bot", "@SolvrikNotesBot • All-India Notes") { openTelegram("SolvrikNotesBot") })
-
         contentContainer.addView(sectionHeading("WEB MINI APPS (STAGE 2)"))
         contentContainer.addView(linkRow("🎨", "Pro Photo & PDF Studio", "solvrikhq.github.io/studio.html") { openUrl("https://solvrikhq.github.io/studio.html") })
         contentContainer.addView(linkRow("🎧", "Media Web Studio", "solvrikhq.github.io/media.html") { openUrl("https://solvrikhq.github.io/media.html") })
     }
 
-    // ==================== TAB 3: MENU, SOCIALS & SUPPORT ====================
     private fun showMenuTab() {
         highlightTab(menuTabBtn)
         contentContainer.removeAllViews()
-
-        contentContainer.addView(
-            infoCard("🔒 Solvrik Zero-Knowledge Store", "Lightweight (~4 MB) official app hub. Saare apps direct verify aur auto-update hote hain.")
-        )
-
-        contentContainer.addView(sectionHeading("OFFICIAL LINKS & SOCIALS"))
+        contentContainer.addView(infoCard("🔒 Solvrik Zero-Knowledge Store", "Lightweight official app hub. Saare apps direct verify aur auto-update hote hain."))
+        contentContainer.addView(sectionHeading("SUPPORT & LINKS"))
+        contentContainer.addView(linkRow("💬", "Support Desk", "@SolvrikSupportBot") { openTelegram("SolvrikSupportBot") })
+        contentContainer.addView(linkRow("📢", "Official Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
         contentContainer.addView(linkRow("🌐", "Solvrik Web", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
-        contentContainer.addView(linkRow("📢", "Telegram Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
-        contentContainer.addView(linkRow("📸", "Instagram", "@solvrik.hq") { openUrl("https://www.instagram.com/solvrik.hq/") })
-        contentContainer.addView(linkRow("▶️", "YouTube Shorts", "@SolvrikHQ") { openUrl("https://www.youtube.com/@SolvrikHQ") })
-
-        contentContainer.addView(sectionHeading("SUPPORT DESK"))
-        val supportBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable("#0F2338", "#34D399")
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-        }
-        supportBox.addView(TextView(this).apply {
-            text = "💬 Solvrik Support & Help Desk"
-            setTextColor(Color.WHITE)
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        supportBox.addView(TextView(this).apply {
-            text = "Koi help, bug report ya custom bot/app query ho toh seedha Support Desk kholein."
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 12.5f
-            setPadding(0, dp(4), 0, dp(12))
-        })
-        supportBox.addView(Button(this).apply {
-            text = "🚀 Open Support Desk"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#10B981"))
-                cornerRadius = dp(10).toFloat()
-            }
-            setOnClickListener { openTelegram("SolvrikSupportBot") }
-        })
-        contentContainer.addView(supportBox)
     }
 
-    // ==================== UI HELPERS ====================
     private fun linkRow(icon: String, title: String, sub: String, onClick: () -> Unit): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = cardDrawable("#121C33", "#1E293B")
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-
-            addView(TextView(this@MainActivity).apply {
-                text = icon
-                textSize = 20f
-                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
-                gravity = Gravity.CENTER
-            })
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+            addView(TextView(this@MainActivity).apply { text = icon; textSize = 20f; layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)); gravity = Gravity.CENTER })
             val col = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(10)
-                }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
             }
-            col.addView(TextView(this@MainActivity).apply {
-                text = title
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            col.addView(TextView(this@MainActivity).apply {
-                text = sub
-                setTextColor(Color.parseColor("#94A3B8"))
-                textSize = 11.5f
-            })
+            col.addView(TextView(this@MainActivity).apply { text = title; setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.DEFAULT_BOLD })
+            col.addView(TextView(this@MainActivity).apply { text = sub; setTextColor(Color.parseColor("#94A3B8")); textSize = 11.5f })
             addView(col)
-            addView(TextView(this@MainActivity).apply {
-                text = "↗"
-                setTextColor(Color.parseColor("#60A5FA"))
-                textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
-            })
+            addView(TextView(this@MainActivity).apply { text = "↗"; setTextColor(Color.parseColor("#60A5FA")); textSize = 16f; typeface = Typeface.DEFAULT_BOLD })
             setOnClickListener { onClick() }
         }
     }
@@ -651,43 +548,18 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             background = cardDrawable("#0F172A", "#1E293B")
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-            addView(TextView(this@MainActivity).apply {
-                text = title
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            addView(TextView(this@MainActivity).apply {
-                text = desc
-                setTextColor(Color.parseColor("#94A3B8"))
-                textSize = 12f
-                setPadding(0, dp(3), 0, 0)
-            })
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
+            addView(TextView(this@MainActivity).apply { text = title; setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.DEFAULT_BOLD })
+            addView(TextView(this@MainActivity).apply { text = desc; setTextColor(Color.parseColor("#94A3B8")); textSize = 12f; setPadding(0, dp(3), 0, 0) })
         }
     }
 
-    private fun sectionHeading(label: String): TextView {
-        return TextView(this).apply {
-            text = label
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(2), dp(8), 0, dp(8))
-        }
+    private fun sectionHeading(label: String): TextView = TextView(this).apply {
+        text = label; setTextColor(Color.parseColor("#94A3B8")); textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(2), dp(8), 0, dp(8))
     }
 
-    private fun makeBottomTab(label: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { onClick() }
-        }
+    private fun makeBottomTab(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f); setOnClickListener { onClick() }
     }
 
     private fun highlightTab(activeBtn: Button) {
@@ -698,33 +570,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun cardDrawable(bgHex: String, strokeHex: String): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(Color.parseColor(bgHex))
-            setStroke(dp(1), Color.parseColor(strokeHex))
-            cornerRadius = dp(14).toFloat()
-        }
+    private fun cardDrawable(bgHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor(bgHex)); setStroke(dp(1), Color.parseColor(strokeHex)); cornerRadius = dp(14).toFloat()
     }
 
     private fun openTelegram(username: String) {
         val clean = username.removePrefix("@")
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=$clean")))
-        } catch (_: Exception) {
-            openUrl("https://telegram.me/$clean")
-        }
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=$clean"))) }
+        catch (_: Exception) { openUrl("https://telegram.me/$clean") }
     }
 
     private fun openUrl(url: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (_: Exception) {
-        }
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
     }
 
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
-
+    private fun toast(msg: String) { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
