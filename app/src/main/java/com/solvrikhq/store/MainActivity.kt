@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -22,7 +21,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
-    private val storeUrl = "https://solvrikhq.github.io/"
+    private val storeUrl = "https://solvrikhq.github.io/?v=" + System.currentTimeMillis()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,9 +50,12 @@ class MainActivity : AppCompatActivity() {
             allowFileAccess = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             userAgentString = userAgentString.replace("; wv", "")
         }
+
+        webView.clearCache(true)
+        webView.clearHistory()
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -76,20 +78,6 @@ class MainActivity : AppCompatActivity() {
                     true
                 } catch (e: Exception) {
                     scheme != "http" && scheme != "https"
-                }
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
-                    val currentUrl = request.url.toString()
-                    if (currentUrl.contains("solvrikhq.github.io")) {
-                        view?.postDelayed({ view.loadUrl(storeUrl) }, 1200)
-                    }
                 }
             }
         }
@@ -120,12 +108,7 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(webView)
         setContentView(root)
-
-        if (savedInstanceState == null) {
-            webView.loadUrl(storeUrl)
-        } else {
-            webView.restoreState(savedInstanceState)
-        }
+        webView.loadUrl(storeUrl)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -148,10 +131,5 @@ class MainActivity : AppCompatActivity() {
             val results = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             cb.onReceiveValue(results)
         }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        webView.saveState(outState)
     }
 }
