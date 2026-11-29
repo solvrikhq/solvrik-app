@@ -17,13 +17,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.text.InputType
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -51,20 +49,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var menuTabBtn: Button
     private lateinit var announceBanner: TextView
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
-    private val telemetryBaseUrl = "https://solvrik-core.onrender.com"
-    private val currentStoreVersionCode = 7
+    private val currentStoreVersionCode = 8
     private val notifChannelId = "solvrik_store_dl"
     private val notifId = 1001
-    private val adminPin = "2026"
 
     private var storeData: JSONObject? = null
-    private var activeDownloadPkg: String? = null
-    private var activeProgressPct: Int = 0
+    @Volatile private var activeDownloadPkg: String? = null
+    @Volatile private var activeProgressPct: Int = 0
     private val cancelRequested = AtomicBoolean(false)
-    private var logoTapCount = 0
 
     private var liveProgressBar: ProgressBar? = null
     private var liveStatusText: TextView? = null
@@ -107,13 +102,6 @@ class MainActivity : AppCompatActivity() {
                 intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#10B981"))
             ).apply { cornerRadius = dp(10).toFloat() }
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
-            setOnClickListener {
-                logoTapCount++
-                if (logoTapCount >= 5) {
-                    logoTapCount = 0
-                    promptAdminLogin()
-                }
-            }
         }
 
         val titleCol = LinearLayout(this).apply {
@@ -125,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(cText); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v5.1"
+            text = "Official App Hub • v6.0"
             setTextColor(Color.parseColor("#10B981")); textSize = 11.5f
         })
 
@@ -193,7 +181,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomBar)
 
         setContentView(root)
-        sendAnonymousPing("store", "5.1.0")
         fetchStoreData()
     }
 
@@ -214,24 +201,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (storeData != null && activeDownloadPkg == null) {
             showStoreTab()
-            // Delayed re-check because Android PackageManager updates 500-900ms after installer closes
             mainHandler.postDelayed({
                 if (storeData != null && activeDownloadPkg == null) showStoreTab()
             }, 900)
-        }
-    }
-
-    private fun sendAnonymousPing(appId: String, version: String) {
-        executor.execute {
-            try {
-                val devId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
-                val url = URL("$telemetryBaseUrl/api/telemetry/ping?app=$appId&ver=$version&uid=$devId")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.responseCode
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -255,7 +227,7 @@ class MainActivity : AppCompatActivity() {
                     if (ann.isNotBlank()) { announceBanner.text = ann; announceBanner.visibility = View.VISIBLE }
 
                     val remoteStoreCode = json.optInt("storeVersionCode", currentStoreVersionCode)
-                    val remoteStoreVer = json.optString("storeVersionName", "5.1.0")
+                    val remoteStoreVer = json.optString("storeVersionName", "6.0.0")
                     val remoteStoreApk = json.optString("storeApkUrl", "")
                     if (remoteStoreCode > currentStoreVersionCode && remoteStoreApk.isNotBlank()) {
                         showDirectStoreUpdatePopup(remoteStoreVer, remoteStoreApk)
@@ -414,78 +386,6 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    private fun promptAdminLogin() {
-        val input = EditText(this).apply {
-            hint = "Enter Admin PIN"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        }
-        AlertDialog.Builder(this)
-            .setTitle("🛡️ Solvrik HQ Admin")
-            .setView(input)
-            .setPositiveButton("Unlock") { _, _ ->
-                if (input.text.toString() == adminPin) showAdminDashboard() else toast("❌ Wrong PIN")
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showAdminDashboard() {
-        contentContainer.removeAllViews()
-        val backBtn = Button(this).apply {
-            text = "← Exit Admin Panel"
-            setTextColor(Color.parseColor("#2563EB"))
-            background = cardDrawable(cCard, cStroke)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-            setOnClickListener { showStoreTab() }
-        }
-        contentContainer.addView(backBtn)
-
-        val statsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable(cCard, Color.parseColor("#10B981"))
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-        }
-        statsCard.addView(TextView(this).apply {
-            text = "📊 Live App Telemetry & Users"
-            setTextColor(cText); textSize = 16f; typeface = Typeface.DEFAULT_BOLD
-        })
-        val statsText = TextView(this).apply {
-            text = "Fetching live user count from solvrik-core..."
-            setTextColor(cMuted); textSize = 13f; setPadding(0, dp(8), 0, dp(4))
-        }
-        statsCard.addView(statsText)
-        contentContainer.addView(statsCard)
-
-        executor.execute {
-            try {
-                val conn = URL("$telemetryBaseUrl/api/telemetry/stats?pin=$adminPin").openConnection() as HttpURLConnection
-                conn.connectTimeout = 6000
-                val res = JSONObject(conn.inputStream.bufferedReader().readText())
-                mainHandler.post {
-                    statsText.setTextColor(Color.parseColor("#10B981"))
-                    statsText.text = "• Total Unique Devices: ${res.optInt("total_devices", 0)}\n" +
-                        "• Active Today (24h): ${res.optInt("active_24h", 0)}\n" +
-                        "• Live Now (15m): ${res.optInt("live_now", 0)}\n" +
-                        "• Store Users: ${res.optInt("store_users", 0)} | Media Users: ${res.optInt("media_users", 0)}"
-                }
-            } catch (_: Exception) {
-                mainHandler.post { statsText.text = "Telemetry API pending on solvrik-core." }
-            }
-        }
-
-        contentContainer.addView(sectionHeading("QUICK STORE CONTROLS"))
-        contentContainer.addView(linkRow("📝", "Edit Live Announcement & Apps", "GitHub store.json ko direct edit karein") {
-            openUrl("https://github.com/solvrikhq/solvrikhq.github.io/edit/main/store.json")
-        })
-        contentContainer.addView(linkRow("🚀", "Publish New Store Release", "solvrik-app releases page kholein") {
-            openUrl("https://github.com/solvrikhq/solvrik-app/releases/new")
-        })
-        contentContainer.addView(linkRow("🎬", "Publish New Media Release", "solvrik-media-app releases page kholein") {
-            openUrl("https://github.com/solvrikhq/solvrik-media-app/releases/new")
-        })
-    }
-
     private fun downloadAndInstallApk(pkg: String, fileName: String, apkUrl: String, progressBar: ProgressBar?, statusText: TextView?, cancelBtn: Button?) {
         if (activeDownloadPkg != null) { toast("Ek download pehle se chal raha hai — Cancel button use karein"); return }
         activeDownloadPkg = pkg; activeProgressPct = 0; cancelRequested.set(false)
@@ -497,6 +397,10 @@ class MainActivity : AppCompatActivity() {
         updateNotif("Downloading $fileName", "0%", 0, true)
 
         executor.execute {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolvrikStore::DlWakeLock").apply {
+                acquire(15 * 60 * 1000L)
+            }
             try {
                 val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 if (dir != null && !dir.exists()) dir.mkdirs()
@@ -509,17 +413,25 @@ class MainActivity : AppCompatActivity() {
                 val totalBytes = conn.contentLengthLong
                 val input = conn.inputStream
                 val output = FileOutputStream(outFile)
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(16384)
                 var downloaded = 0L; var read: Int
+                var lastTick = 0L
 
                 while (input.read(buffer).also { read = it } != -1) {
                     if (cancelRequested.get()) { output.close(); input.close(); outFile.delete(); throw Exception("Cancelled by user") }
                     output.write(buffer, 0, read); downloaded += read
-                    if (totalBytes > 0) {
+                    val now = System.currentTimeMillis()
+                    if (totalBytes > 0 && now - lastTick > 250) {
+                        lastTick = now
                         val pct = ((downloaded * 100) / totalBytes).toInt()
                         activeProgressPct = pct
-                        updateNotif("Downloading $fileName", "$pct%", pct, true)
-                        mainHandler.post { liveProgressBar?.progress = pct; liveStatusText?.text = "Downloading... $pct%" }
+                        val mbDone = String.format("%.1f", downloaded / (1024.0 * 1024.0))
+                        val mbTotal = String.format("%.1f", totalBytes / (1024.0 * 1024.0))
+                        updateNotif("Downloading $fileName", "$pct% ($mbDone / $mbTotal MB)", pct, true)
+                        mainHandler.post {
+                            liveProgressBar?.progress = pct
+                            liveStatusText?.text = "Downloading... $pct% ($mbDone / $mbTotal MB)"
+                        }
                     }
                 }
                 output.flush(); output.close(); input.close()
@@ -534,6 +446,8 @@ class MainActivity : AppCompatActivity() {
                     activeDownloadPkg = null; liveProgressBar?.visibility = View.GONE; liveCancelBtn?.visibility = View.GONE
                     liveStatusText?.text = if (cancelRequested.get()) "Download cancelled" else "❌ Failed: ${e.message}"; cancelNotif()
                 }
+            } finally {
+                if (wakeLock.isHeld) wakeLock.release()
             }
         }
     }
@@ -576,23 +490,95 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLaunchersTab() {
         highlightTab(launchTabBtn); contentContainer.removeAllViews()
-        contentContainer.addView(sectionHeading("TELEGRAM BOTS (STAGE 1)"))
+        contentContainer.addView(sectionHeading("TELEGRAM BOTS"))
         contentContainer.addView(linkRow("🧰", "Solvrik ToolBox Bot", "@SolvrikToolsBot • 165+ Tools") { openTelegram("SolvrikToolsBot") })
         contentContainer.addView(linkRow("🎬", "Solvrik Media Bot", "@SolvrikMediaBot • Media Tools") { openTelegram("SolvrikMediaBot") })
         contentContainer.addView(linkRow("📚", "Solvrik Notes Bot", "@SolvrikNotesBot • All-India Notes") { openTelegram("SolvrikNotesBot") })
-        contentContainer.addView(sectionHeading("WEB MINI APPS (STAGE 2)"))
+        contentContainer.addView(sectionHeading("WEB MINI APPS"))
         contentContainer.addView(linkRow("🎨", "Pro Photo & PDF Studio", "solvrikhq.github.io/studio.html") { openUrl("https://solvrikhq.github.io/studio.html") })
         contentContainer.addView(linkRow("🎧", "Media Web Studio", "solvrikhq.github.io/media.html") { openUrl("https://solvrikhq.github.io/media.html") })
     }
 
+    // ==================== TAB 3: MENU WITH SOLVRIK STORE + ALL APPS ====================
     private fun showMenuTab() {
         highlightTab(menuTabBtn); contentContainer.removeAllViews()
-        contentContainer.addView(infoCard("🔒 Solvrik Official Store v5.1", "Direct APK install, auto-update popups & Pre-Registration for upcoming apps."))
+
+        contentContainer.addView(sectionHeading("SOLVRIK STORE (OFFICIAL HUB)"))
+        contentContainer.addView(menuAppBox(
+            icon = "🏪",
+            title = "Solvrik Store v6.0",
+            sub = "Official App Hub • Direct APK Installs & Auto-Updates",
+            btnText = "⬇️ Download / Update Store APK",
+            btnColor = "#2563EB"
+        ) {
+            downloadAndInstallApk(packageName, "Solvrik-Store-Latest.apk", "https://github.com/solvrikhq/solvrik-app/releases/latest/download/Solvrik-Store.apk", null, null, null)
+            toast("Downloading latest Solvrik Store APK...")
+        })
+
+        contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS"))
+        val mediaVer = getInstalledVersionCode("com.solvrikhq.media")
+        contentContainer.addView(menuAppBox(
+            icon = "🎬",
+            title = "Solvrik Media",
+            sub = if (mediaVer > 0) "Installed • YouTube Saver + 16 Studio Tools" else "YouTube Saver + 16 Video & Audio Tools",
+            btnText = if (mediaVer > 0) "▶️ Open Solvrik Media" else "⬇️ Download Solvrik Media APK",
+            btnColor = "#10B981"
+        ) {
+            val launch = packageManager.getLaunchIntentForPackage("com.solvrikhq.media")
+            if (launch != null) {
+                startActivity(launch)
+            } else {
+                showStoreTab()
+                toast("Solvrik Media install karne ke liye Download dabayein")
+            }
+        })
+
+        contentContainer.addView(menuAppBox(
+            icon = "🧰",
+            title = "Solvrik ToolBox",
+            sub = "165+ Student & PDF Utilities • Android APK Coming Soon",
+            btnText = "⏳ Coming Soon (Open Store)",
+            btnColor = "#D97706"
+        ) { showStoreTab() })
+
+        contentContainer.addView(menuAppBox(
+            icon = "📚",
+            title = "Solvrik Notes",
+            sub = "All-India Boards, JEE & NEET • Android APK Coming Soon",
+            btnText = "⏳ Coming Soon (Open Store)",
+            btnColor = "#D97706"
+        ) { showStoreTab() })
+
         contentContainer.addView(sectionHeading("OFFICIAL LINKS & SUPPORT"))
         contentContainer.addView(linkRow("💬", "Support Desk", "@SolvrikSupportBot") { openTelegram("SolvrikSupportBot") })
         contentContainer.addView(linkRow("📢", "Official Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
         contentContainer.addView(linkRow("🌐", "Solvrik Website", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
-        contentContainer.addView(linkRow("🛡️", "Admin Panel", "Tap for HQ Controls (PIN Protected)") { promptAdminLogin() })
+    }
+
+    private fun menuAppBox(icon: String, title: String, sub: String, btnText: String, btnColor: String, onClick: () -> Unit): View {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable(cCard, cStroke)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
+
+            val top = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            top.addView(TextView(this@MainActivity).apply { text = icon; textSize = 22f; layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)); gravity = Gravity.CENTER })
+            val col = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
+            }
+            col.addView(TextView(this@MainActivity).apply { text = title; setTextColor(cText); textSize = 14.5f; typeface = Typeface.DEFAULT_BOLD })
+            col.addView(TextView(this@MainActivity).apply { text = sub; setTextColor(cMuted); textSize = 11.5f })
+            top.addView(col)
+            addView(top)
+
+            addView(Button(this@MainActivity).apply {
+                text = btnText; setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply { setColor(Color.parseColor(btnColor)); cornerRadius = dp(9).toFloat() }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+                setOnClickListener { onClick() }
+            })
+        }
     }
 
     private fun linkRow(icon: String, title: String, sub: String, onClick: () -> Unit): View = LinearLayout(this).apply {
