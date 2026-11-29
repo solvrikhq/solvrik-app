@@ -1,6 +1,7 @@
 package com.solvrikhq.store
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -46,10 +47,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var launchTabBtn: Button
     private lateinit var menuTabBtn: Button
     private lateinit var announceBanner: TextView
+    private lateinit var storeUpdateBanner: LinearLayout
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
+    private val currentStoreVersionCode = 5
     private val notifChannelId = "solvrik_store_dl"
     private val notifId = 1001
 
@@ -110,9 +113,23 @@ class MainActivity : AppCompatActivity() {
             setTextColor(cText); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v4.0"
+            text = "Official App Hub • v4.1"
             setTextColor(Color.parseColor("#10B981")); textSize = 11.5f
         })
+
+        val shareBtn = Button(this).apply {
+            text = "📤"
+            textSize = 15f
+            background = cardDrawable(cCard, cStroke)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "🚀 Download Solvrik Store Official App Hub:\nhttps://github.com/solvrikhq/solvrik-app/releases/latest/download/Solvrik-Store.apk")
+                }
+                startActivity(Intent.createChooser(sendIntent, "Share Solvrik Store"))
+            }
+        }
 
         val refreshBtn = Button(this).apply {
             text = "↻"
@@ -124,8 +141,19 @@ class MainActivity : AppCompatActivity() {
 
         topBar.addView(logoBadge)
         topBar.addView(titleCol)
+        topBar.addView(shareBtn)
         topBar.addView(refreshBtn)
         root.addView(topBar)
+
+        // Store Self-Update Notice Banner
+        storeUpdateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#78350F"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+        }
+        root.addView(storeUpdateBanner)
 
         announceBanner = TextView(this).apply {
             setBackgroundColor(Color.parseColor("#102347"))
@@ -202,6 +230,15 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     val ann = json.optString("announcement", "")
                     if (ann.isNotBlank()) { announceBanner.text = ann; announceBanner.visibility = View.VISIBLE }
+
+                    val remoteStoreCode = json.optInt("storeVersionCode", currentStoreVersionCode)
+                    val remoteStoreVer = json.optString("storeVersionName", "4.1.0")
+                    val remoteStoreApk = json.optString("storeApkUrl", "")
+                    if (remoteStoreCode > currentStoreVersionCode && remoteStoreApk.isNotBlank()) {
+                        showStoreSelfUpdateNotice(remoteStoreVer, remoteStoreApk)
+                    } else {
+                        storeUpdateBanner.visibility = View.GONE
+                    }
                     showStoreTab()
                 }
             } catch (_: Exception) {
@@ -213,12 +250,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showStoreSelfUpdateNotice(verName: String, apkUrl: String) {
+        storeUpdateBanner.removeAllViews()
+        storeUpdateBanner.visibility = View.VISIBLE
+        storeUpdateBanner.addView(TextView(this).apply {
+            text = "🔔 Solvrik Store v$verName Update Available!"
+            setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        storeUpdateBanner.addView(Button(this).apply {
+            text = "Update Now"
+            setTextColor(Color.WHITE); textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply { setColor(Color.parseColor("#F59E0B")); cornerRadius = dp(8).toFloat() }
+            setOnClickListener {
+                toast("Downloading Solvrik Store v$verName...")
+                downloadAndInstallApk(packageName, "Solvrik-Store-v$verName.apk", apkUrl, null, null, null)
+            }
+        })
+    }
+
     private fun showStoreTab() {
         highlightTab(storeTabBtn)
         contentContainer.removeAllViews()
         val data = storeData ?: run { fetchStoreData(); return }
 
-        contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS (DIRECT INSTALL)"))
+        contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS"))
         val apps = data.optJSONArray("apps") ?: JSONArray()
         for (i in 0 until apps.length()) {
             contentContainer.addView(buildStoreAppCard(apps.getJSONObject(i)))
@@ -226,6 +282,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildStoreAppCard(app: JSONObject): View {
+        val id = app.optString("id", "")
         val name = app.optString("name", "Solvrik App")
         val pkg = app.optString("packageName", "")
         val icon = app.optString("icon", "📱")
@@ -239,10 +296,12 @@ class MainActivity : AppCompatActivity() {
 
         val installedVerCode = getInstalledVersionCode(pkg)
         val isThisDownloading = (activeDownloadPkg == pkg)
+        val prefs = getSharedPreferences("solvrik_store_prefs", MODE_PRIVATE)
+        val isPreOrdered = prefs.getBoolean("preorder_$id", false)
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(cCard, cStroke)
+            background = cardDrawable(cCard, if (status == "live") Color.parseColor("#10B981") else cStroke)
             setPadding(dp(14), dp(14), dp(14), dp(14))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(12)
@@ -260,7 +319,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         }
         meta.addView(TextView(this).apply { text = name; setTextColor(cText); textSize = 15.5f; typeface = Typeface.DEFAULT_BOLD })
-        meta.addView(TextView(this).apply { text = "$category • v$verName • $size"; setTextColor(Color.parseColor("#10B981")); textSize = 11.5f })
+        meta.addView(TextView(this).apply {
+            text = if (status == "live") "$category • v$verName • $size" else "$category • Coming Soon"
+            setTextColor(if (status == "live") Color.parseColor("#10B981") else Color.parseColor("#F59E0B"))
+            textSize = 11.5f
+        })
         topRow.addView(icoView); topRow.addView(meta); card.addView(topRow)
 
         card.addView(TextView(this).apply { text = desc; setTextColor(cMuted); textSize = 12.5f; setPadding(0, dp(8), 0, dp(10)) })
@@ -296,9 +359,21 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             when {
                 status != "live" || apkUrl.isBlank() -> {
-                    text = "⏳ Coming Soon"; setTextColor(Color.parseColor("#F59E0B"))
-                    background = cardDrawable(cCard, Color.parseColor("#78350F"))
-                    setOnClickListener { toast("$name jald hi Solvrik Store par live hoga!") }
+                    if (isPreOrdered) {
+                        text = "🔔 Pre-Registered (Notify On Launch)"
+                        setTextColor(Color.parseColor("#34D399"))
+                        background = cardDrawable(cCard, Color.parseColor("#059669"))
+                    } else {
+                        text = "⏳ Coming Soon • Tap to Pre-Register"
+                        setTextColor(Color.parseColor("#F59E0B"))
+                        background = cardDrawable(cCard, Color.parseColor("#78350F"))
+                    }
+                    setOnClickListener {
+                        val next = !prefs.getBoolean("preorder_$id", false)
+                        prefs.edit().putBoolean("preorder_$id", next).apply()
+                        toast(if (next) "✅ $name Pre-Registered! Launch hote hi alert milega." else "Pre-registration removed")
+                        showStoreTab()
+                    }
                 }
                 installedVerCode >= remoteVerCode -> {
                     text = "✅ Installed — Open App"; setTextColor(Color.WHITE)
@@ -324,14 +399,14 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    private fun downloadAndInstallApk(pkg: String, fileName: String, apkUrl: String, progressBar: ProgressBar, statusText: TextView, cancelBtn: Button) {
+    private fun downloadAndInstallApk(pkg: String, fileName: String, apkUrl: String, progressBar: ProgressBar?, statusText: TextView?, cancelBtn: Button?) {
         if (activeDownloadPkg != null) { toast("Ek download pehle se chal raha hai — Cancel button use karein"); return }
         activeDownloadPkg = pkg; activeProgressPct = 0; cancelRequested.set(false)
         liveProgressBar = progressBar; liveStatusText = statusText; liveCancelBtn = cancelBtn
 
-        progressBar.visibility = View.VISIBLE; progressBar.progress = 0
-        statusText.visibility = View.VISIBLE; statusText.text = "Connecting..."
-        cancelBtn.visibility = View.VISIBLE
+        progressBar?.visibility = View.VISIBLE; progressBar?.progress = 0
+        statusText?.visibility = View.VISIBLE; statusText?.text = "Connecting..."
+        cancelBtn?.visibility = View.VISIBLE
         updateNotif("Downloading $fileName", "0%", 0, true)
 
         executor.execute {
@@ -425,11 +500,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMenuTab() {
         highlightTab(menuTabBtn); contentContainer.removeAllViews()
-        contentContainer.addView(infoCard("🔒 Solvrik Zero-Knowledge Store v4.0", "Official app hub with background download progress, cancel support & auto-updates."))
-        contentContainer.addView(sectionHeading("SUPPORT & LINKS"))
+        contentContainer.addView(infoCard("🔒 Solvrik Official Store v4.1", "Direct APK install, auto-update alerts & Pre-Registration for upcoming apps."))
+        contentContainer.addView(sectionHeading("OFFICIAL LINKS & SUPPORT"))
         contentContainer.addView(linkRow("💬", "Support Desk", "@SolvrikSupportBot") { openTelegram("SolvrikSupportBot") })
         contentContainer.addView(linkRow("📢", "Official Channel", "@SolvrikHQ") { openTelegram("SolvrikHQ") })
-        contentContainer.addView(linkRow("🌐", "Solvrik Web", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
+        contentContainer.addView(linkRow("🌐", "Solvrik Website", "solvrikhq.github.io") { openUrl("https://solvrikhq.github.io/") })
     }
 
     private fun linkRow(icon: String, title: String, sub: String, onClick: () -> Unit): View = LinearLayout(this).apply {
