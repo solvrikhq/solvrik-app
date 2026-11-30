@@ -17,7 +17,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -52,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
-    private val currentStoreVersionCode = 8
+    private val currentStoreVersionCode = 9
     private val notifChannelId = "solvrik_store_dl"
     private val notifId = 1001
 
@@ -113,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(cText); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v6.0"
+            text = "Official App Hub • v6.0.1"
             setTextColor(Color.parseColor("#10B981")); textSize = 11.5f
         })
 
@@ -227,7 +226,7 @@ class MainActivity : AppCompatActivity() {
                     if (ann.isNotBlank()) { announceBanner.text = ann; announceBanner.visibility = View.VISIBLE }
 
                     val remoteStoreCode = json.optInt("storeVersionCode", currentStoreVersionCode)
-                    val remoteStoreVer = json.optString("storeVersionName", "6.0.0")
+                    val remoteStoreVer = json.optString("storeVersionName", "6.0.1")
                     val remoteStoreApk = json.optString("storeApkUrl", "")
                     if (remoteStoreCode > currentStoreVersionCode && remoteStoreApk.isNotBlank()) {
                         showDirectStoreUpdatePopup(remoteStoreVer, remoteStoreApk)
@@ -397,10 +396,6 @@ class MainActivity : AppCompatActivity() {
         updateNotif("Downloading $fileName", "0%", 0, true)
 
         executor.execute {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolvrikStore::DlWakeLock").apply {
-                acquire(15 * 60 * 1000L)
-            }
             try {
                 val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 if (dir != null && !dir.exists()) dir.mkdirs()
@@ -446,8 +441,6 @@ class MainActivity : AppCompatActivity() {
                     activeDownloadPkg = null; liveProgressBar?.visibility = View.GONE; liveCancelBtn?.visibility = View.GONE
                     liveStatusText?.text = if (cancelRequested.get()) "Download cancelled" else "❌ Failed: ${e.message}"; cancelNotif()
                 }
-            } finally {
-                if (wakeLock.isHeld) wakeLock.release()
             }
         }
     }
@@ -499,14 +492,13 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(linkRow("🎧", "Media Web Studio", "solvrikhq.github.io/media.html") { openUrl("https://solvrikhq.github.io/media.html") })
     }
 
-    // ==================== TAB 3: MENU WITH SOLVRIK STORE + ALL APPS ====================
     private fun showMenuTab() {
         highlightTab(menuTabBtn); contentContainer.removeAllViews()
 
         contentContainer.addView(sectionHeading("SOLVRIK STORE (OFFICIAL HUB)"))
         contentContainer.addView(menuAppBox(
             icon = "🏪",
-            title = "Solvrik Store v6.0",
+            title = "Solvrik Store v6.0.1",
             sub = "Official App Hub • Direct APK Installs & Auto-Updates",
             btnText = "⬇️ Download / Update Store APK",
             btnColor = "#2563EB"
