@@ -2,6 +2,7 @@ package com.solvrikhq.store
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -28,17 +29,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,26 +47,15 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeJsonUrl = "https://solvrikhq.github.io/store.json"
-    private val currentStoreVersionCode = 9
-    private val notifChannelId = "solvrik_store_dl"
-    private val notifId = 1001
+    private val currentStoreVersionCode = 10
 
     private var storeData: JSONObject? = null
-    @Volatile private var activeDownloadPkg: String? = null
-    @Volatile private var activeProgressPct: Int = 0
-    private val cancelRequested = AtomicBoolean(false)
-
-    private var liveProgressBar: ProgressBar? = null
-    private var liveStatusText: TextView? = null
-    private var liveCancelBtn: Button? = null
-
     private var cBg = 0; private var cSurface = 0; private var cCard = 0
     private var cStroke = 0; private var cText = 0; private var cMuted = 0; private var cTabBg = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applySystemColors()
-        setupNotifChannel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -112,7 +97,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(cText); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Official App Hub • v6.0.1"
+            text = "Official App Hub • v6.1"
             setTextColor(Color.parseColor("#10B981")); textSize = 11.5f
         })
 
@@ -198,11 +183,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (storeData != null && activeDownloadPkg == null) {
+        if (storeData != null) {
             showStoreTab()
-            mainHandler.postDelayed({
-                if (storeData != null && activeDownloadPkg == null) showStoreTab()
-            }, 900)
+            mainHandler.postDelayed({ if (storeData != null) showStoreTab() }, 800)
         }
     }
 
@@ -226,7 +209,7 @@ class MainActivity : AppCompatActivity() {
                     if (ann.isNotBlank()) { announceBanner.text = ann; announceBanner.visibility = View.VISIBLE }
 
                     val remoteStoreCode = json.optInt("storeVersionCode", currentStoreVersionCode)
-                    val remoteStoreVer = json.optString("storeVersionName", "6.0.1")
+                    val remoteStoreVer = json.optString("storeVersionName", "6.1.0")
                     val remoteStoreApk = json.optString("storeApkUrl", "")
                     if (remoteStoreCode > currentStoreVersionCode && remoteStoreApk.isNotBlank()) {
                         showDirectStoreUpdatePopup(remoteStoreVer, remoteStoreApk)
@@ -245,14 +228,29 @@ class MainActivity : AppCompatActivity() {
     private fun showDirectStoreUpdatePopup(verName: String, apkUrl: String) {
         AlertDialog.Builder(this)
             .setTitle("🚀 Solvrik Store Update (v$verName)")
-            .setMessage("Solvrik Store ka naya version (v$verName) available hai. Seedha install karne ke liye 'Install Latest Update' dabayein.")
-            .setCancelable(false)
-            .setPositiveButton("⬇️ Install Latest Update") { _, _ ->
-                toast("Downloading Solvrik Store v$verName...")
-                downloadAndInstallApk(packageName, "Solvrik-Store-v$verName.apk", apkUrl, null, null, null)
+            .setMessage("Solvrik Store ka naya version (v$verName) available hai. System Download Manager se seedha download karke install karein.")
+            .setPositiveButton("⬇️ Download Update") { _, _ ->
+                startSystemApkDownload("Solvrik-Store-v$verName.apk", apkUrl)
             }
             .setNegativeButton("Later", null)
             .show()
+    }
+
+    private fun startSystemApkDownload(fileName: String, apkUrl: String) {
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(apkUrl)).apply {
+                setTitle(fileName)
+                setDescription("Solvrik Official App Download")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                setMimeType("application/vnd.android.package-archive")
+            }
+            dm.enqueue(req)
+            toast("⬇️ Downloading in notification bar! Complete hote hi notification par tap karke Install karein.")
+        } catch (_: Exception) {
+            openUrl(apkUrl)
+        }
     }
 
     private fun showStoreTab() {
@@ -281,7 +279,6 @@ class MainActivity : AppCompatActivity() {
         val status = app.optString("status", "coming_soon")
 
         val installedVerCode = getInstalledVersionCode(pkg)
-        val isThisDownloading = (activeDownloadPkg == pkg)
         val prefs = getSharedPreferences("solvrik_store_prefs", MODE_PRIVATE)
         val isPreOrdered = prefs.getBoolean("preorder_$id", false)
 
@@ -313,32 +310,6 @@ class MainActivity : AppCompatActivity() {
         topRow.addView(icoView); topRow.addView(meta); card.addView(topRow)
 
         card.addView(TextView(this).apply { text = desc; setTextColor(cMuted); textSize = 12.5f; setPadding(0, dp(8), 0, dp(10)) })
-
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100; progress = if (isThisDownloading) activeProgressPct else 0
-            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply { bottomMargin = dp(6) }
-        }
-        val statusText = TextView(this).apply {
-            setTextColor(Color.parseColor("#2563EB")); textSize = 11.5f
-            text = if (isThisDownloading) "Downloading... $activeProgressPct%" else ""
-            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
-            setPadding(0, 0, 0, dp(6))
-        }
-        val cancelBtn = Button(this).apply {
-            text = "✖ Cancel Download"
-            setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
-            visibility = if (isThisDownloading) View.VISIBLE else View.GONE
-            background = GradientDrawable().apply { setColor(Color.parseColor("#EF4444")); cornerRadius = dp(9).toFloat() }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-            setOnClickListener { cancelRequested.set(true); toast("Cancelling download...") }
-        }
-
-        if (isThisDownloading) {
-            liveProgressBar = progressBar; liveStatusText = statusText; liveCancelBtn = cancelBtn
-        }
-
-        card.addView(progressBar); card.addView(statusText); card.addView(cancelBtn)
 
         val actionBtn = Button(this).apply {
             textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD
@@ -372,88 +343,17 @@ class MainActivity : AppCompatActivity() {
                 installedVerCode > 0 -> {
                     text = "⬆️ Update Available (v$verName)"; setTextColor(Color.WHITE)
                     background = GradientDrawable().apply { setColor(Color.parseColor("#F59E0B")); cornerRadius = dp(10).toFloat() }
-                    setOnClickListener { downloadAndInstallApk(pkg, "${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText, cancelBtn) }
+                    setOnClickListener { startSystemApkDownload("${name.replace(" ", "-")}-v$verName.apk", apkUrl) }
                 }
                 else -> {
                     text = "⬇️ Download & Install ($size)"; setTextColor(Color.WHITE)
                     background = GradientDrawable().apply { setColor(Color.parseColor("#2563EB")); cornerRadius = dp(10).toFloat() }
-                    setOnClickListener { downloadAndInstallApk(pkg, "${name.replace(" ", "-")}-v$verName.apk", apkUrl, progressBar, statusText, cancelBtn) }
+                    setOnClickListener { startSystemApkDownload("${name.replace(" ", "-")}-v$verName.apk", apkUrl) }
                 }
             }
         }
         card.addView(actionBtn)
         return card
-    }
-
-    private fun downloadAndInstallApk(pkg: String, fileName: String, apkUrl: String, progressBar: ProgressBar?, statusText: TextView?, cancelBtn: Button?) {
-        if (activeDownloadPkg != null) { toast("Ek download pehle se chal raha hai — Cancel button use karein"); return }
-        activeDownloadPkg = pkg; activeProgressPct = 0; cancelRequested.set(false)
-        liveProgressBar = progressBar; liveStatusText = statusText; liveCancelBtn = cancelBtn
-
-        progressBar?.visibility = View.VISIBLE; progressBar?.progress = 0
-        statusText?.visibility = View.VISIBLE; statusText?.text = "Connecting..."
-        cancelBtn?.visibility = View.VISIBLE
-        updateNotif("Downloading $fileName", "0%", 0, true)
-
-        executor.execute {
-            try {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                if (dir != null && !dir.exists()) dir.mkdirs()
-                val outFile = File(dir, fileName)
-                if (outFile.exists()) outFile.delete()
-
-                val conn = URL(apkUrl).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = true; conn.connectTimeout = 15000; conn.readTimeout = 30000; conn.connect()
-
-                val totalBytes = conn.contentLengthLong
-                val input = conn.inputStream
-                val output = FileOutputStream(outFile)
-                val buffer = ByteArray(16384)
-                var downloaded = 0L; var read: Int
-                var lastTick = 0L
-
-                while (input.read(buffer).also { read = it } != -1) {
-                    if (cancelRequested.get()) { output.close(); input.close(); outFile.delete(); throw Exception("Cancelled by user") }
-                    output.write(buffer, 0, read); downloaded += read
-                    val now = System.currentTimeMillis()
-                    if (totalBytes > 0 && now - lastTick > 250) {
-                        lastTick = now
-                        val pct = ((downloaded * 100) / totalBytes).toInt()
-                        activeProgressPct = pct
-                        val mbDone = String.format("%.1f", downloaded / (1024.0 * 1024.0))
-                        val mbTotal = String.format("%.1f", totalBytes / (1024.0 * 1024.0))
-                        updateNotif("Downloading $fileName", "$pct% ($mbDone / $mbTotal MB)", pct, true)
-                        mainHandler.post {
-                            liveProgressBar?.progress = pct
-                            liveStatusText?.text = "Downloading... $pct% ($mbDone / $mbTotal MB)"
-                        }
-                    }
-                }
-                output.flush(); output.close(); input.close()
-
-                mainHandler.post {
-                    activeDownloadPkg = null; liveProgressBar?.progress = 100
-                    liveStatusText?.text = "✅ Opening Installer..."; liveCancelBtn?.visibility = View.GONE
-                    cancelNotif(); installApkFile(outFile)
-                }
-            } catch (e: Exception) {
-                mainHandler.post {
-                    activeDownloadPkg = null; liveProgressBar?.visibility = View.GONE; liveCancelBtn?.visibility = View.GONE
-                    liveStatusText?.text = if (cancelRequested.get()) "Download cancelled" else "❌ Failed: ${e.message}"; cancelNotif()
-                }
-            }
-        }
-    }
-
-    private fun installApkFile(apkFile: File) {
-        try {
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-        } catch (e: Exception) { toast("Installer error: ${e.message}") }
     }
 
     private fun getInstalledVersionCode(pkg: String): Long {
@@ -463,23 +363,6 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
         } catch (_: PackageManager.NameNotFoundException) { -1 }
     }
-
-    private fun setupNotifChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(notifChannelId, "Store Downloads", NotificationManager.IMPORTANCE_LOW)
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
-        }
-    }
-
-    private fun updateNotif(title: String, text: String, pct: Int, ongoing: Boolean) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val b = NotificationCompat.Builder(this, notifChannelId)
-            .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(title).setContentText(text)
-            .setOngoing(ongoing).setOnlyAlertOnce(true).setProgress(100, pct, pct == 0)
-        nm.notify(notifId, b.build())
-    }
-
-    private fun cancelNotif() { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(notifId) }
 
     private fun showLaunchersTab() {
         highlightTab(launchTabBtn); contentContainer.removeAllViews()
@@ -498,13 +381,12 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(sectionHeading("SOLVRIK STORE (OFFICIAL HUB)"))
         contentContainer.addView(menuAppBox(
             icon = "🏪",
-            title = "Solvrik Store v6.0.1",
-            sub = "Official App Hub • Direct APK Installs & Auto-Updates",
-            btnText = "⬇️ Download / Update Store APK",
+            title = "Solvrik Store v6.1",
+            sub = "Official App Hub • Play Protect Safe System Downloads",
+            btnText = "⬇️ Download Latest Store APK",
             btnColor = "#2563EB"
         ) {
-            downloadAndInstallApk(packageName, "Solvrik-Store-Latest.apk", "https://github.com/solvrikhq/solvrik-app/releases/latest/download/Solvrik-Store.apk", null, null, null)
-            toast("Downloading latest Solvrik Store APK...")
+            startSystemApkDownload("Solvrik-Store-Latest.apk", "https://github.com/solvrikhq/solvrik-app/releases/latest/download/Solvrik-Store.apk")
         })
 
         contentContainer.addView(sectionHeading("SOLVRIK OFFICIAL APPS"))
@@ -520,8 +402,7 @@ class MainActivity : AppCompatActivity() {
             if (launch != null) {
                 startActivity(launch)
             } else {
-                showStoreTab()
-                toast("Solvrik Media install karne ke liye Download dabayein")
+                startSystemApkDownload("Solvrik-Media.apk", "https://github.com/solvrikhq/solvrik-media-app/releases/latest/download/Solvrik-Media.apk")
             }
         })
 
